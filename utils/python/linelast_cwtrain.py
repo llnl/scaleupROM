@@ -133,6 +133,42 @@ def CWTrainOptFOM():
         Configure2DLatticeComponent(f, comp_list, comp_configs, n_mesh, mesh_type, mesh_configs, if_data, bdr_data)
     return
 
+def OptTower(nx, ny):
+    wh = 0.2
+    wv = 0.2
+    lh = 6.0
+    lv = 4.0
+
+    n_mesh, mesh_type, mesh_configs, if_data, bdr_data0, comp_configs = cw_generate_nu_mxn(nx, ny, wh,wv,lh,lv)
+
+    # list of component names J H V
+    comp_list = ["optjoint", "optbeam", "optcol"]
+
+    # cw_generate_nu_mxn labels the boundary by side: 1 bottom, 2 east, 3 top, 4 west, 5 free.
+    # linelast_frame_loadcase needs it by building envelope instead:
+    # 1 west facade, 2 east facade, 3 roof, 4 clamped joints at the ground, 5 free, 7 floor top
+    bdr_data = bdr_data0.copy()
+    for k in range(bdr_data.shape[0]):
+        battr, mesh, face = bdr_data[k]
+        if battr == 1:
+            bdr_data[k, 0] = 4 if mesh_type[mesh] == 0 else 5
+        elif battr == 4:
+            bdr_data[k, 0] = 1
+        elif battr == 5 and mesh_type[mesh] == 1 and face == 3:
+            bdr_data[k, 0] = 7
+
+    # linelast_frame_wind only has 1 west facade, 4 clamp and 5 free
+    bdr_data_wind = bdr_data.copy()
+    bdr_data_wind[(bdr_data[:, 0] != 1) & (bdr_data[:, 0] != 4), 0] = 5
+
+    for suffix, bdr in [("lc", bdr_data), ("base", bdr_data_wind)]:
+        filename = "linelast.optfom_tower_ny" + str(ny) + "_" + suffix + ".h5"
+        with h5py.File(filename, 'w') as f:
+            # c++ currently cannot read datasets of string.
+            # change to multiple attributes, only as a temporary implementation.
+            Configure2DLatticeComponent(f, comp_list, comp_configs, n_mesh, mesh_type, mesh_configs, if_data, bdr)
+    return
+
 def OctetCube(n):
     # n x n x n octet truss cells, clamped at the bottom with a prescribed displacement at the top
     n_mesh = n * n * n
@@ -254,6 +290,10 @@ if __name__ == "__main__":
             CWTrainOptROM()
         elif name == "cwtrain_optFOM":
             CWTrainOptFOM()
+        elif name == "opt_tower":
+            nx = int(sys.argv[2])
+            ny = int(sys.argv[3])
+            OptTower(nx, ny)
         elif name == "octet_cube":
             n = int(sys.argv[2])
             OctetCube(n)

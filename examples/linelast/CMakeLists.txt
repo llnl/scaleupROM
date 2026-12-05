@@ -13,6 +13,7 @@ file(COPY linelast.comp_train_bend.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/
 file(COPY linelast.opt_comp_train.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.opt_comp_fom.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY config/linelast.optfom.h5 DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast/config)
+file(COPY linelast.opt_frame_loadcase.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.octet_truss_comp_train.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.octet_truss_grav_train.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.octet_truss_fom.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)

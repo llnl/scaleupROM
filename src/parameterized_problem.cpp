@@ -298,6 +298,335 @@ void dirichlet(const Vector &x, double t, Vector &u)
 
 }  // namespace linelast_frame_wind
 
+namespace linelast_frame_loadcase
+{
+double density;
+double g;
+double trib;
+double q_dead;
+double q_roof_dead;
+double q_imposed;
+double floor_pattern;
+double pattern_bay;
+double pattern_level;
+double q_wind;
+double wind_model;
+double wind_dir;
+double cpi;
+double s_k;
+double snow_case;
+double snow_step;
+double lat_coeff;
+double lat_weight;
+double lat_k;
+
+namespace
+{
+
+// Lower roof abutting a taller construction, where snow drifts.
+struct SnowStep
+{
+   double x;      // x of the step wall
+   double y;      // level of the lower roof surface
+   double dir;    // +1 if the lower roof extends to +x of the step, -1 otherwise
+   double h;      // step height
+   double b1;     // upper roof width
+   double b2;     // lower roof width
+};
+
+// Building envelope and site data, read from frame_loadcase/ in the input file.
+struct FrameGeometry
+{
+   double x_min, x_max;       // in-plane extent of the envelope
+   double height;             // roof height h
+   double length;             // out-of-plane building length
+   double bay_width, storey_height, x_grid0;
+   double bent_dist;          // distance of this bent from the windward gable (90 deg wind)
+   double z0, zmin;           // roughness length and minimum height of the log law
+   double alpha, zg;          // exponent and gradient height of the power law
+   double snow_mu1, snow_gamma;
+   std::vector<SnowStep> snow_steps;
+};
+FrameGeometry geom;
+
+enum WindModel { UNIFORM = 0, LOG_LAW = 1, POWER_LAW = 2 };
+enum class Facade { WEST, EAST };
+enum class WallRole { WINDWARD, LEEWARD, SIDE };
+
+int Round(const double v) { return static_cast<int>(std::round(v)); }
+
+// Linear interpolation of y over x in [x0, x1], held constant outside.
+double Lerp(const double x, const double x0, const double x1, const double y0, const double y1)
+{
+   const double s = std::min(1.0, std::max(0.0, (x - x0) / (x1 - x0)));
+   return y0 + s * (y1 - y0);
+}
+
+int Direction() { return Round(wind_dir); }  // 0: wind blows +x, 180: -x, 90: out of plane
+
+double AlongWind()
+{
+   return (Direction() == 90) ? geom.length : geom.x_max - geom.x_min;
+}
+
+double Crosswind()
+{
+   return (Direction() == 90) ? geom.x_max - geom.x_min : geom.length;
+}
+
+double Gust() { return (Round(wind_model) == POWER_LAW) ? 0.85 : 1.0; }
+
+// Exposure factor, c0 = kI = 1.
+double ExposureLogLaw(double z)
+{
+   z = std::max(z, geom.zmin);
+   const double kr = 0.19 * std::pow(geom.z0 / 0.05, 0.07);
+   const double lnz = std::log(z / geom.z0);
+   return (1.0 + 7.0 / lnz) * kr * kr * lnz * lnz;
+}
+
+// Reference height of the windward wall.
+double ReferenceHeight(const double z)
+{
+   const double h = geom.height, b = Crosswind();
+   if (h <= b) return h;
+   if (z <= b) return b;
+   if (z >= h - b) return h;
+   return z;
+}
+
+// Velocity pressure exposure coefficient.
+double ExposurePowerLaw(double z)
+{
+   z = std::max(z, 4.572);
+   return 2.01 * std::pow(z / geom.zg, 2.0 / geom.alpha);
+}
+
+// Velocity pressure on the windward wall at height z, scaled so that q(h) = q_wind.
+double WindwardQ(const double z)
+{
+   switch (Round(wind_model))
+   {
+      case LOG_LAW:   return q_wind * ExposureLogLaw(ReferenceHeight(z)) / ExposureLogLaw(geom.height);
+      case POWER_LAW: return q_wind * ExposurePowerLaw(z) / ExposurePowerLaw(geom.height);
+      default:        return q_wind;
+   }
+}
+
+WallRole Role(const Facade f)
+{
+   if (Direction() == 90) return WallRole::SIDE;
+   const bool west_windward = (Direction() == 0);
+   return ((f == Facade::WEST) == west_windward) ? WallRole::WINDWARD : WallRole::LEEWARD;
+}
+
+// Wall pressure coefficients, with the lack-of-correlation factor on the windward and leeward walls.
+double WallCpLogLaw(const WallRole role)
+{
+   if (role == WallRole::SIDE)
+   {
+      const double e = std::min(Crosswind(), 2.0 * geom.height);
+      if (geom.bent_dist < e / 5.0) return -1.2;   // zone A
+      return (geom.bent_dist < e) ? -0.8 : -0.5;   // zones B, C
+   }
+   const double hd = geom.height / AlongWind();
+   double cpe;
+   if (role == WallRole::WINDWARD)
+      cpe = (hd <= 1.0) ? Lerp(hd, 0.25, 1.0, 0.7, 0.8) : 0.8;
+   else
+      cpe = (hd <= 1.0) ? Lerp(hd, 0.25, 1.0, -0.3, -0.5) : Lerp(hd, 1.0, 5.0, -0.5, -0.7);
+   return cpe * Lerp(hd, 1.0, 5.0, 0.85, 1.0);
+}
+
+// Wall pressure coefficients.
+double WallCpPowerLaw(const WallRole role)
+{
+   if (role == WallRole::WINDWARD) return 0.8;
+   if (role == WallRole::SIDE) return -0.7;
+   const double lb = AlongWind() / Crosswind();
+   return (lb <= 2.0) ? Lerp(lb, 1.0, 2.0, -0.5, -0.3) : Lerp(lb, 2.0, 4.0, -0.3, -0.2);
+}
+
+// Net pressure on a wall at height z, positive towards the surface.
+double WallPressure(const Facade f, const double z)
+{
+   const WallRole role = Role(f);
+   if (Round(wind_model) == UNIFORM)
+      return (role == WallRole::WINDWARD) ? q_wind : 0.0;
+
+   const double q = (role == WallRole::WINDWARD) ? WindwardQ(z) : q_wind;
+   const double cp = (Round(wind_model) == LOG_LAW) ? WallCpLogLaw(role) : WallCpPowerLaw(role);
+   return q * Gust() * cp - q_wind * cpi;
+}
+
+// Along-wind distance of a roof point from the windward edge.
+double RoofDistance(const double x)
+{
+   switch (Direction())
+   {
+      case 0:   return x - geom.x_min;
+      case 180: return geom.x_max - x;
+      default:  return geom.bent_dist;
+   }
+}
+
+// Flat roof with sharp eaves; an interior bent sees zones G, H, I.
+double RoofCpLogLaw(const double d)
+{
+   const double e = std::min(Crosswind(), 2.0 * geom.height);
+   if (d < e / 10.0) return -1.2;
+   return (d < e / 2.0) ? -0.7 : -0.2;
+}
+
+// Roof pressure coefficients (theta < 10 deg), interpolated in h/L.
+double RoofCpPowerLaw(const double d)
+{
+   const double h = geom.height;
+   const double low = (d < h) ? -0.9 : ((d < 2.0 * h) ? -0.5 : -0.3);   // h/L <= 0.5
+   const double high = (d < 0.5 * h) ? -1.3 : -0.7;                      // h/L >= 1.0
+   return Lerp(h / AlongWind(), 0.5, 1.0, low, high);
+}
+
+double RoofWindPressure(const double x)
+{
+   if (Round(wind_model) == UNIFORM) return 0.0;
+   const double d = RoofDistance(x);
+   const double cp = (Round(wind_model) == LOG_LAW) ? RoofCpLogLaw(d) : RoofCpPowerLaw(d);
+   return q_wind * Gust() * cp - q_wind * cpi;
+}
+
+// Drifted snow coefficient on the lower roof, 0 outside the drift.
+double DriftCoefficient(const SnowStep &step, const Vector &x)
+{
+   if (std::abs(x(1) - step.y) > 0.5) return 0.0;
+   const double d = step.dir * (x(0) - step.x);
+   const double ls = std::min(std::max(2.0 * step.h, 5.0), 15.0);
+   if ((d < 0.0) || (d > ls)) return 0.0;
+
+   const double mu_w = std::min(std::max((step.b1 + step.b2) / (2.0 * step.h), 0.8),
+                                std::min(4.0, geom.snow_gamma * step.h / s_k));
+   return geom.snow_mu1 + (mu_w - geom.snow_mu1) * (1.0 - d / ls);
+}
+
+// snow_case 0: none, 1: undrifted, 2: drifted at every step, 3: drifted at step snow_step only.
+double SnowLoad(const Vector &x)
+{
+   const int sc = Round(snow_case);
+   if ((sc == 0) || (s_k == 0.0)) return 0.0;
+
+   double mu = geom.snow_mu1;
+   for (int i = 0; (sc >= 2) && (i < geom.snow_steps.size()); i++)
+      if ((sc == 2) || (i == Round(snow_step)))
+         mu = std::max(mu, DriftCoefficient(geom.snow_steps[i], x));
+   return mu * s_k;
+}
+
+int Level(const double y) { return Round(y / geom.storey_height); }
+
+// Floor patterns of the imposed load.
+double FloorPattern(const Vector &x)
+{
+   const int bay = static_cast<int>(std::floor((x(0) - geom.x_grid0) / geom.bay_width));
+   const int level = Level(x(1));
+   switch (Round(floor_pattern))
+   {
+      case 1:  return ((bay + level) % 2 == 0) ? 1.0 : 0.0;   // checkerboard
+      case 2:  return ((bay + level) % 2 != 0) ? 1.0 : 0.0;   // complementary checkerboard
+      case 3:  return (bay % 2 == 0) ? 1.0 : 0.0;             // alternate bays
+      case 4:  return (bay % 2 != 0) ? 1.0 : 0.0;
+      case 5:  return ((bay == Round(pattern_bay)) || (bay == Round(pattern_bay) + 1)) ? 1.0 : 0.0;
+      case 6:  return ((bay == Round(pattern_bay)) && (level == Round(pattern_level))) ? 1.0 : 0.0;
+      default: return 1.0;                                     // all bays
+   }
+}
+
+// Storey forces F_i ~ z_i^k (k = 1 for an equivalent lateral force, k = 0 for notional loads),
+// normalized so the base shear is lat_coeff times the floor weight for equal floors.
+double LateralLoad(const double z)
+{
+   const int n = std::max(1, Level(geom.height));
+   double sum = 0.0;
+   for (int i = 1; i <= n; i++)
+      sum += std::pow(static_cast<double>(i) / n, lat_k);
+   return lat_coeff * lat_weight * trib * (n / sum) * std::pow(z / geom.height, lat_k);
+}
+
+Facade SoffitFacade(const double x)
+{
+   return (x < 0.5 * (geom.x_min + geom.x_max)) ? Facade::WEST : Facade::EAST;
+}
+
+}  // anonymous namespace
+
+void LoadFrameGeometry()
+{
+   const std::string p = "frame_loadcase/";
+   geom.x_min = config.GetOption<double>(p + "geometry/x_min", -6.2);
+   geom.x_max = config.GetOption<double>(p + "geometry/x_max", 25.0);
+   geom.height = config.GetOption<double>(p + "geometry/height", 17.0);
+   geom.length = config.GetOption<double>(p + "geometry/length", 31.2);
+   geom.bay_width = config.GetOption<double>(p + "geometry/bay_width", 6.2);
+   geom.storey_height = config.GetOption<double>(p + "geometry/storey_height", 4.2);
+   geom.x_grid0 = config.GetOption<double>(p + "geometry/x_grid0", -6.2);
+   geom.bent_dist = config.GetOption<double>(p + "geometry/bent_dist", 12.4);
+   geom.z0 = config.GetOption<double>(p + "site/z0", 0.3);
+   geom.zmin = config.GetOption<double>(p + "site/zmin", 5.0);
+   geom.alpha = config.GetOption<double>(p + "site/alpha", 9.5);
+   geom.zg = config.GetOption<double>(p + "site/zg", 274.32);
+   geom.snow_mu1 = config.GetOption<double>(p + "site/snow_mu1", 0.8);
+   geom.snow_gamma = config.GetOption<double>(p + "site/snow_gamma", 2000.0);
+
+   geom.snow_steps.clear();
+   YAML::Node steps = config.FindNode(p + "snow_steps");
+   for (int i = 0; steps && (i < steps.size()); i++)
+      geom.snow_steps.push_back({config.GetRequiredOptionFromDict<double>("x", steps[i]),
+                                 config.GetRequiredOptionFromDict<double>("y", steps[i]),
+                                 config.GetRequiredOptionFromDict<double>("dir", steps[i]),
+                                 config.GetRequiredOptionFromDict<double>("h", steps[i]),
+                                 config.GetRequiredOptionFromDict<double>("b1", steps[i]),
+                                 config.GetRequiredOptionFromDict<double>("b2", steps[i])});
+}
+
+void self_weight(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(f.Size()-1) = -density * g;
+}
+
+void west_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(0) = trib * WallPressure(Facade::WEST, x(1));
+}
+
+void east_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(0) = -trib * WallPressure(Facade::EAST, x(1));
+}
+
+void roof_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(0) = LateralLoad(x(1));
+   f(1) = -trib * (RoofWindPressure(x(0)) + q_roof_dead + SnowLoad(x));
+}
+
+void soffit_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(1) = trib * WallPressure(SoffitFacade(x(0)), x(1));
+}
+
+void floor_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   if (Level(x(1)) < 1) return;   // slab on grade carries its load directly to the ground
+   f(0) = LateralLoad(x(1));
+   f(1) = -trib * (q_dead + q_imposed * FloorPattern(x));
+}
+
+}  // namespace linelast_frame_loadcase
 
 namespace advdiff_problem
 {
@@ -695,6 +1024,10 @@ ParameterizedProblem* InitParameterizedProblem()
    else if (problem_name == "linelast_frame_wind")
    {
       problem = new LinElastFrameWind();
+   }
+   else if (problem_name == "linelast_frame_loadcase")
+   {
+      problem = new LinElastFrameLoadCase();
    }
    else if (problem_name == "advdiff_flow_past_array")
    {
@@ -1417,6 +1750,74 @@ LinElastFrameWind::LinElastFrameWind()
    general_vector_ptr[0] = NULL; // for now, change if current params doesn't work well enough.
 
    vector_rhs_ptr = &(function_factory::linelast_frame_wind::gravity_load);
+}
+
+LinElastFrameLoadCase::LinElastFrameLoadCase()
+    : LinElastProblem()
+{
+   namespace lc = function_factory::linelast_frame_loadcase;
+   lc::LoadFrameGeometry();
+
+   // battr 1-7, see OptTower in linelast_cwtrain.py.
+   const BoundaryType N = BoundaryType::NEUMANN;
+   const std::vector<std::pair<BoundaryType, function_factory::GeneralVectorFunction *>> bcs = {
+      {N, &lc::west_load},                           // 1: west facade
+      {N, &lc::east_load},                           // 2: east facade
+      {N, &lc::roof_load},                           // 3: roof
+      {BoundaryType::ZERO, NULL},                    // 4: clamped base
+      {N, NULL},                                     // 5: unloaded
+      {N, &lc::soffit_load},                         // 6: overhang soffit
+      {N, &lc::floor_load}};                         // 7: floor top
+   bdr_type.SetSize(bcs.size());
+   battr.SetSize(bcs.size());
+   vector_bdr_ptr.SetSize(bcs.size());
+   for (int b = 0; b < bcs.size(); b++)
+   {
+      battr[b] = b + 1;
+      bdr_type[b] = bcs[b].first;
+      vector_bdr_ptr[b] = bcs[b].second;
+   }
+
+   // Set materials
+   general_scalar_ptr.SetSize(2);
+   general_scalar_ptr[0] = function_factory::linelast_problem::lambda;
+   general_scalar_ptr[1] = function_factory::linelast_problem::mu;
+
+   // Default values: the linelast_frame_wind material and self-weight, every other load off.
+   function_factory::linelast_problem::_lambda = 3846153846.0;
+   function_factory::linelast_problem::_mu = 769230769.0;
+   lc::density = 78.5;
+   lc::g = 9.81;
+   lc::trib = 1.0;
+   lc::q_dead = lc::q_roof_dead = lc::q_imposed = 0.0;
+   lc::floor_pattern = lc::pattern_bay = lc::pattern_level = 0.0;
+   lc::q_wind = lc::wind_model = lc::wind_dir = lc::cpi = 0.0;
+   lc::s_k = lc::snow_case = lc::snow_step = 0.0;
+   lc::lat_coeff = lc::lat_weight = 0.0;
+   lc::lat_k = 1.0;
+
+   const std::vector<std::pair<std::string, double *>> params = {
+      {"lambda", &function_factory::linelast_problem::_lambda},
+      {"mu", &function_factory::linelast_problem::_mu},
+      {"density", &lc::density}, {"g", &lc::g}, {"trib", &lc::trib},
+      {"q_dead", &lc::q_dead}, {"q_roof_dead", &lc::q_roof_dead},
+      {"q_imposed", &lc::q_imposed}, {"floor_pattern", &lc::floor_pattern},
+      {"pattern_bay", &lc::pattern_bay}, {"pattern_level", &lc::pattern_level},
+      {"q_wind", &lc::q_wind}, {"wind_model", &lc::wind_model},
+      {"wind_dir", &lc::wind_dir}, {"cpi", &lc::cpi},
+      {"s_k", &lc::s_k}, {"snow_case", &lc::snow_case}, {"snow_step", &lc::snow_step},
+      {"lat_coeff", &lc::lat_coeff}, {"lat_weight", &lc::lat_weight}, {"lat_k", &lc::lat_k}};
+   param_ptr.SetSize(params.size());
+   for (int p = 0; p < params.size(); p++)
+   {
+      param_map[params[p].first] = p;
+      param_ptr[p] = params[p].second;
+   }
+
+   general_vector_ptr.SetSize(1);
+   general_vector_ptr[0] = NULL;
+
+   vector_rhs_ptr = &(lc::self_weight);
 }
 
 LinElastOctet::LinElastOctet()

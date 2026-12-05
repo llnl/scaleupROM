@@ -247,6 +247,44 @@ void dirichlet(const Vector &x, double t, Vector &u);
 
 }
 
+/*
+   Building load cases (dead, imposed, wind, snow, lateral) on a 2D frame, see OptTower in linelast_cwtrain.py.
+   Boundary attributes: 1 west facade, 2 east facade, 3 roof, 4 clamp, 5 unloaded, 6 soffit, 7 floor top.
+   All area loads [N/m2] are multiplied by the bent spacing trib.
+*/
+namespace linelast_frame_loadcase
+{
+extern double density;
+extern double g;
+extern double trib;
+extern double q_dead;
+extern double q_roof_dead;
+extern double q_imposed;
+extern double floor_pattern;
+extern double pattern_bay;
+extern double pattern_level;
+extern double q_wind;
+extern double wind_model;
+extern double wind_dir;
+extern double cpi;
+extern double s_k;
+extern double snow_case;
+extern double snow_step;
+extern double lat_coeff;
+extern double lat_weight;
+extern double lat_k;
+
+// Reads the building envelope and site data from frame_loadcase/ in the input file.
+void LoadFrameGeometry();
+
+void self_weight(const Vector &x, double t, Vector &f);
+void west_load(const Vector &x, double t, Vector &f);
+void east_load(const Vector &x, double t, Vector &f);
+void roof_load(const Vector &x, double t, Vector &f);
+void soffit_load(const Vector &x, double t, Vector &f);
+void floor_load(const Vector &x, double t, Vector &f);
+}
+
 namespace advdiff_problem
 {
 
@@ -460,6 +498,12 @@ class LinElastFrameWind : public LinElastProblem
 {
 public:
    LinElastFrameWind();
+};
+
+class LinElastFrameLoadCase : public LinElastProblem
+{
+public:
+   LinElastFrameLoadCase();
 };
 
 namespace function_factory
