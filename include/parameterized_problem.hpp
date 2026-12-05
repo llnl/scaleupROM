@@ -233,6 +233,25 @@ void force_z_bc(const Vector &x, double t, Vector &f);
 void gravity_load(const Vector &x, double t, Vector &f);
 }
 
+namespace nlelast_problem
+{
+extern double _K;
+extern double _mu;
+
+double K(const Vector &x, double t);
+double mu(const Vector &x, double t);
+
+}
+
+// The solution is the deformed position, and the load is scaled with t.
+namespace nlelast_octet
+{
+extern double disp_z;
+
+void fixed_bc(const Vector &x, double t, Vector &u);
+void disp_z_bc(const Vector &x, double t, Vector &u);
+}
+
 namespace linelast_frame_wind
 {
 extern double qwind_f;
@@ -572,6 +591,12 @@ class LinElastOctetCube : public LinElastOctet
 {
 public:
    LinElastOctetCube();
+};
+
+class NLElastOctetCube : public ParameterizedProblem
+{
+public:
+   NLElastOctetCube();
 };
 
 ParameterizedProblem* InitParameterizedProblem();

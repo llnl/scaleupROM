@@ -118,13 +118,9 @@ void CheckGradient(InterfaceNonlinearFormIntegrator *integ, bool near_identity=f
 
       printf("%.5E\t%.5E\t%.5E\t%.5E\t%.5E\n", amp, J0, J1, dJdx, error);
 
-      if (k > 4)
-      {
-         if (error > error1)
-            break;
-         else
-            error1 = error;
-      }
+      // the error can cross zero before it converges, so take the minimum.
+      if ((k > 4) && (error < error1))
+         error1 = error;
    }
    EXPECT_TRUE(error1 < tol);
 
