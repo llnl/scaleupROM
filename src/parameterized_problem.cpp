@@ -338,6 +338,16 @@ namespace linelast_cwtrain
    double uy;
    double bx;
    double by;
+   double lz;
+   double rz;
+   double dz;
+   double uz;
+   double ix;
+   double iy;
+   double iz;
+   double ox;
+   double oy;
+   double oz;
 
    // Constant force
    double l_ux;
@@ -350,12 +360,24 @@ namespace linelast_cwtrain
    double d_fy;
    double b_fx;
    double b_fy;
+   double l_uz;
+   double r_fz;
+   double u_fz;
+   double d_fz;
+   double i_fx;
+   double i_fy;
+   double i_fz;
+   double o_fx;
+   double o_fy;
+   double o_fz;
 
    // Amplitudes
    double xu_amp;
    double xf_amp;
    double yu_amp;
    double yf_amp;
+   double zu_amp;
+   double zf_amp;
    double bxf_amp;
    double byf_amp;
 
@@ -364,6 +386,8 @@ namespace linelast_cwtrain
    double xf_freq;
    double yu_freq;
    double yf_freq;
+   double zu_freq;
+   double zf_freq;
    double bxf_freq;
    double byf_freq;
 
@@ -372,6 +396,8 @@ namespace linelast_cwtrain
    double xf_offset;
    double yu_offset;
    double yf_offset;
+   double zu_offset;
+   double zf_offset;
    double bxf_offset;
    double byf_offset;
 
@@ -386,6 +412,8 @@ void left_disp(const Vector &x, double t, Vector &u)
       u(0) = l_ux + perturb_func(x(0), xu_amp, xu_freq, xu_offset);
    if (ly >= 0.5)
       u(1) = l_uy + perturb_func(x(1), yu_amp, yu_freq, yu_offset);
+   if ((x.Size() == 3) && (lz >= 0.5))
+      u(2) = l_uz + perturb_func(x(2), zu_amp, zu_freq, zu_offset);
 }
 
 void right_disp(const Vector &x, double t, Vector &u)
@@ -394,6 +422,8 @@ void right_disp(const Vector &x, double t, Vector &u)
       u(0) = r_fx + perturb_func(x(0), xf_amp, xf_freq, xf_offset);
    if (ry >= 0.5)
       u(1) = r_fy + perturb_func(x(1), yf_amp, yf_freq, yf_offset);
+   if ((x.Size() == 3) && (rz >= 0.5))
+      u(2) = r_fz + perturb_func(x(2), zf_amp, zf_freq, zf_offset);
 }
 
 void up_disp(const Vector &x, double t, Vector &u)
@@ -402,6 +432,8 @@ void up_disp(const Vector &x, double t, Vector &u)
       u(0) = u_fx + perturb_func(x(0), xf_amp, xf_freq, xf_offset);
    if (uy >= 0.5)
       u(1) = u_fy + perturb_func(x(1), yf_amp, yf_freq, yf_offset);
+   if ((x.Size() == 3) && (uz >= 0.5))
+      u(2) = u_fz + perturb_func(x(2), zf_amp, zf_freq, zf_offset);
 }
 
 void down_disp(const Vector &x, double t, Vector &u)
@@ -410,6 +442,28 @@ void down_disp(const Vector &x, double t, Vector &u)
       u(0) = d_fx + perturb_func(x(0), xf_amp, xf_freq, xf_offset);
    if (dy >= 0.5)
       u(1) = d_fy + perturb_func(x(1), yf_amp, yf_freq, yf_offset);
+   if ((x.Size() == 3) && (dz >= 0.5))
+      u(2) = d_fz + perturb_func(x(2), zf_amp, zf_freq, zf_offset);
+}
+
+void in_disp(const Vector &x, double t, Vector &u)
+{
+   if (ix >= 0.5)
+      u(0) = i_fx + perturb_func(x(0), xf_amp, xf_freq, xf_offset);
+   if (iy >= 0.5)
+      u(1) = i_fy + perturb_func(x(1), yf_amp, yf_freq, yf_offset);
+   if (iz >= 0.5)
+      u(2) = i_fz + perturb_func(x(2), zf_amp, zf_freq, zf_offset);
+}
+
+void out_disp(const Vector &x, double t, Vector &u)
+{
+   if (ox >= 0.5)
+      u(0) = o_fx + perturb_func(x(0), xf_amp, xf_freq, xf_offset);
+   if (oy >= 0.5)
+      u(1) = o_fy + perturb_func(x(1), yf_amp, yf_freq, yf_offset);
+   if (oz >= 0.5)
+      u(2) = o_fz + perturb_func(x(2), zf_amp, zf_freq, zf_offset);
 }
 
 void body_force(const Vector &x, double t, Vector &u)
@@ -421,6 +475,34 @@ void body_force(const Vector &x, double t, Vector &u)
 }
 
 }  // namespace linelast_cwtrain
+
+namespace linelast_octet
+{
+
+double disp_z;
+double force_z;
+double density;
+double g;
+
+void disp_z_bc(const Vector &x, double t, Vector &u)
+{
+   u = 0.0;
+   u(2) = -disp_z;
+}
+
+void force_z_bc(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(2) = -force_z;
+}
+
+void gravity_load(const Vector &x, double t, Vector &f)
+{
+   f = 0.0;
+   f(2) = -density * g;
+}
+
+}  // namespace linelast_octet
 
 }  // namespace function_factory
 
@@ -573,6 +655,18 @@ ParameterizedProblem* InitParameterizedProblem()
    else if (problem_name == "linelast_cwtrain")
    {
       problem = new LinElastComponentWiseTrain();
+   }
+   else if (problem_name == "linelast_cwtrain3d")
+   {
+      problem = new LinElastComponentWiseTrain3D();
+   }
+   else if (problem_name == "linelast_octet")
+   {
+      problem = new LinElastOctet();
+   }
+   else if (problem_name == "linelast_octet_cube")
+   {
+      problem = new LinElastOctetCube();
    }
    else if (problem_name == "linelast_frame_wind")
    {
@@ -1301,6 +1395,73 @@ LinElastFrameWind::LinElastFrameWind()
    vector_rhs_ptr = &(function_factory::linelast_frame_wind::gravity_load);
 }
 
+LinElastOctet::LinElastOctet()
+    : LinElastProblem()
+{
+   // All other boundaries are traction-free.
+   bdr_type.SetSize(3);
+   battr.SetSize(3);
+   vector_bdr_ptr.SetSize(3);
+
+   // battr 1: Clamped
+   battr[0] = 1;
+   bdr_type[0] = BoundaryType::ZERO;
+   vector_bdr_ptr[0] = NULL;
+
+   // battr 3: Vertical traction
+   battr[1] = 3;
+   bdr_type[1] = BoundaryType::NEUMANN;
+   vector_bdr_ptr[1] = &(function_factory::linelast_octet::force_z_bc);
+
+   // battr 4: Clamped
+   battr[2] = 4;
+   bdr_type[2] = BoundaryType::ZERO;
+   vector_bdr_ptr[2] = NULL;
+
+   // Set materials
+   general_scalar_ptr.SetSize(2);
+   general_scalar_ptr[0] = function_factory::linelast_problem::lambda;
+   general_scalar_ptr[1] = function_factory::linelast_problem::mu;
+
+   // Default values.
+   function_factory::linelast_problem::_lambda = 5.711538461538462;
+   function_factory::linelast_problem::_mu = 3.8076923076923075;
+   function_factory::linelast_octet::force_z = 0.0;
+   function_factory::linelast_octet::density = 0.0;
+   function_factory::linelast_octet::g = 0.0;
+
+   param_map["lambda"] = 0;
+   param_map["mu"] = 1;
+   param_map["force_z"] = 2;
+   param_map["density"] = 3;
+   param_map["g"] = 4;
+
+   param_ptr.SetSize(5);
+   param_ptr[0] = &(function_factory::linelast_problem::_lambda);
+   param_ptr[1] = &(function_factory::linelast_problem::_mu);
+   param_ptr[2] = &(function_factory::linelast_octet::force_z);
+   param_ptr[3] = &(function_factory::linelast_octet::density);
+   param_ptr[4] = &(function_factory::linelast_octet::g);
+
+   general_vector_ptr.SetSize(1);
+   general_vector_ptr[0] = NULL;
+
+   vector_rhs_ptr = &(function_factory::linelast_octet::gravity_load);
+}
+
+LinElastOctetCube::LinElastOctetCube()
+    : LinElastOctet()
+{
+   // battr 2: Prescribed vertical displacement
+   battr.Append(2);
+   bdr_type.Append(BoundaryType::DIRICHLET);
+   vector_bdr_ptr.Append(&(function_factory::linelast_octet::disp_z_bc));
+
+   function_factory::linelast_octet::disp_z = 0.0;
+   param_map["disp_z"] = param_ptr.Size();
+   param_ptr.Append(&(function_factory::linelast_octet::disp_z));
+}
+
 /*
    AdvDiffFlowPastArray
 */
@@ -1526,4 +1687,43 @@ LinElastComponentWiseTrain::LinElastComponentWiseTrain()
 
    general_vector_ptr.SetSize(1);
    general_vector_ptr[0] = &(function_factory::linelast_cwtrain::body_force); 
+}
+
+LinElastComponentWiseTrain3D::LinElastComponentWiseTrain3D()
+    : LinElastComponentWiseTrain()
+{
+   namespace cw = function_factory::linelast_cwtrain;
+
+   // Same as 2D, plus the z-faces. The remaining boundary (battr 7) is traction-free.
+   bdr_type.SetSize(6);
+   battr.SetSize(6);
+   vector_bdr_ptr.SetSize(6);
+
+   // In (-z)
+   battr[4] = 5;
+   bdr_type[4] = BoundaryType::NEUMANN;
+   vector_bdr_ptr[4] = &(cw::in_disp);
+
+   // Out (+z)
+   battr[5] = 6;
+   bdr_type[5] = BoundaryType::NEUMANN;
+   vector_bdr_ptr[5] = &(cw::out_disp);
+
+   // z-components and z-faces, appended to the 2D parameters with the same defaults.
+   struct { const char *name; double *ptr; double value; } params3d[] = {
+      {"lz", &cw::lz, 0.0}, {"rz", &cw::rz, 0.0}, {"dz", &cw::dz, 0.0}, {"uz", &cw::uz, 0.0},
+      {"ix", &cw::ix, 0.0}, {"iy", &cw::iy, 0.0}, {"iz", &cw::iz, 0.0},
+      {"ox", &cw::ox, 0.0}, {"oy", &cw::oy, 0.0}, {"oz", &cw::oz, 0.0},
+      {"l_uz", &cw::l_uz, 0.0}, {"r_fz", &cw::r_fz, 0.0}, {"u_fz", &cw::u_fz, 0.0}, {"d_fz", &cw::d_fz, 0.0},
+      {"i_fx", &cw::i_fx, 0.0}, {"i_fy", &cw::i_fy, 0.0}, {"i_fz", &cw::i_fz, 0.0},
+      {"o_fx", &cw::o_fx, 0.0}, {"o_fy", &cw::o_fy, 0.0}, {"o_fz", &cw::o_fz, 0.0},
+      {"zu_amp", &cw::zu_amp, 1.0}, {"zu_freq", &cw::zu_freq, 1.0}, {"zu_offset", &cw::zu_offset, 0.0},
+      {"zf_amp", &cw::zf_amp, 1.0}, {"zf_freq", &cw::zf_freq, 1.0}, {"zf_offset", &cw::zf_offset, 0.0},
+   };
+   for (const auto &p : params3d)
+   {
+      *p.ptr = p.value;
+      param_map[p.name] = param_ptr.Size();
+      param_ptr.Append(p.ptr);
+   }
 }

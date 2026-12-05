@@ -133,6 +133,70 @@ def CWTrainOptFOM():
         Configure2DLatticeComponent(f, comp_list, comp_configs, n_mesh, mesh_type, mesh_configs, if_data, bdr_data)
     return
 
+def OctetCube(n):
+    # n x n x n octet truss cells, clamped at the bottom with a prescribed displacement at the top
+    n_mesh = n * n * n
+    mesh_type = [0] * n_mesh
+
+    # cell size and reference ports (+x, +y, +z) are copied from the 4x4x4 cube
+    port_names = ["port2", "port3", "port6"]
+    with h5py.File("config/linelast.octet_truss_cube.h5", 'r') as f:
+        comp_name = f["components"].attrs["0"]
+        cell = f["ports/port2/comp2_configuration"][0]
+        port_attrs = [dict(f["ports"][p].attrs) for p in port_names]
+        port_configs = [f["ports"][p]["comp2_configuration"][:] for p in port_names]
+
+    mesh_configs = np.zeros([n_mesh, 6])
+    # interface data
+    # mesh1 / mesh2 / battr1 / battr2 / port_idx
+    if_data = []
+    # boundary attributes
+    # global_battr / mesh_idx / comp_battr
+    bdr_data = []
+    for k in range(n):
+        for j in range(n):
+            for i in range(n):
+                m = (k * n + j) * n + i
+                mesh_configs[m, :3] = [i * cell, j * cell, k * cell]
+
+                if i < n - 1:
+                    if_data += [[m, m + 1, 2, 4, 0]]
+                if j < n - 1:
+                    if_data += [[m, m + n, 3, 1, 1]]
+                if k < n - 1:
+                    if_data += [[m, m + n * n, 6, 5, 2]]
+
+                for b in range(1, 8):
+                    if b == 5 and k == 0:
+                        bdr_data += [[1, m, b]] # clamped
+                    elif b == 6 and k == n - 1:
+                        bdr_data += [[2, m, b]] # prescribed displacement
+                    else:
+                        bdr_data += [[5, m, b]] # homogenous neumann
+    if_data = np.array(if_data, dtype=int).reshape(-1, 5)
+    bdr_data = np.array(bdr_data)
+
+    filename = "config/linelast.octet_cube_" + str(n) + ".h5"
+    with h5py.File(filename, 'w') as f:
+        grp = f.create_group("components")
+        grp.attrs["number_of_components"] = 1
+        grp.attrs["0"] = comp_name
+        grp.create_dataset("meshes", (n_mesh,), data=mesh_type)
+        grp.create_dataset("configuration", mesh_configs.shape, data=mesh_configs)
+
+        grp = f.create_group("ports")
+        grp.attrs["number_of_references"] = len(port_names)
+        for p in range(len(port_names)):
+            grp.attrs[str(p)] = port_names[p]
+            port = grp.create_group(port_names[p])
+            for key in port_attrs[p]:
+                port.attrs[key] = port_attrs[p][key]
+            port.create_dataset("comp2_configuration", (6,), data=port_configs[p])
+        grp.create_dataset("interface", if_data.shape, data=if_data)
+
+        f.create_dataset("boundary", bdr_data.shape, data=bdr_data)
+    return
+
 def get_file_data(filename):
     with h5py.File(filename, 'r') as f:
         fom_t = f['fom_solve'][0]
@@ -190,6 +254,9 @@ if __name__ == "__main__":
             CWTrainOptROM()
         elif name == "cwtrain_optFOM":
             CWTrainOptFOM()
+        elif name == "octet_cube":
+            n = int(sys.argv[2])
+            OctetCube(n)
         elif name == "bscale":
             prefix = sys.argv[2]
             plot_path = sys.argv[3]

@@ -134,6 +134,17 @@ namespace linelast_cwtrain
    extern double uy;
    extern double bx;
    extern double by;
+   // 3D only
+   extern double lz;
+   extern double rz;
+   extern double dz;
+   extern double uz;
+   extern double ix;
+   extern double iy;
+   extern double iz;
+   extern double ox;
+   extern double oy;
+   extern double oz;
 
    // Constant force
    extern double l_ux;
@@ -146,12 +157,25 @@ namespace linelast_cwtrain
    extern double d_fy;
    extern double b_fx;
    extern double b_fy;
+   // 3D only
+   extern double l_uz;
+   extern double r_fz;
+   extern double u_fz;
+   extern double d_fz;
+   extern double i_fx;
+   extern double i_fy;
+   extern double i_fz;
+   extern double o_fx;
+   extern double o_fy;
+   extern double o_fz;
 
 // Amplitudes
 extern double xu_amp;
 extern double xf_amp;
 extern double yu_amp;
 extern double yf_amp;
+extern double zu_amp;
+extern double zf_amp;
 extern double bxf_amp;
 extern double byf_amp;
 
@@ -160,6 +184,8 @@ extern double xu_freq;
 extern double xf_freq;
 extern double yu_freq;
 extern double yf_freq;
+extern double zu_freq;
+extern double zf_freq;
 extern double bxf_freq;
 extern double byf_freq;
 
@@ -168,6 +194,8 @@ extern double xu_offset;
 extern double xf_offset;
 extern double yu_offset;
 extern double yf_offset;
+extern double zu_offset;
+extern double zf_offset;
 extern double bxf_offset;
 extern double byf_offset;
 
@@ -176,7 +204,21 @@ void left_disp(const Vector &x, double t, Vector &u);
 void up_disp(const Vector &x, double t, Vector &u);
 void down_disp(const Vector &x, double t, Vector &u);
 void right_disp(const Vector &x, double t, Vector &u);
+void in_disp(const Vector &x, double t, Vector &u);
+void out_disp(const Vector &x, double t, Vector &u);
 void body_force(const Vector &x, double t, Vector &u);
+}
+
+namespace linelast_octet
+{
+extern double disp_z;
+extern double force_z;
+extern double density;
+extern double g;
+
+void disp_z_bc(const Vector &x, double t, Vector &u);
+void force_z_bc(const Vector &x, double t, Vector &f);
+void gravity_load(const Vector &x, double t, Vector &f);
 }
 
 namespace linelast_frame_wind
@@ -449,6 +491,24 @@ class LinElastComponentWiseTrain : public LinElastProblem
 {
 public:
    LinElastComponentWiseTrain();
+};
+
+class LinElastComponentWiseTrain3D : public LinElastComponentWiseTrain
+{
+public:
+   LinElastComponentWiseTrain3D();
+};
+
+class LinElastOctet : public LinElastProblem
+{
+public:
+   LinElastOctet();
+};
+
+class LinElastOctetCube : public LinElastOctet
+{
+public:
+   LinElastOctetCube();
 };
 
 ParameterizedProblem* InitParameterizedProblem();
