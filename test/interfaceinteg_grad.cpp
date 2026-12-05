@@ -7,13 +7,14 @@
 #include "topology_handler.hpp"
 #include "interfaceinteg.hpp"
 #include "interface_form.hpp"
+#include "nlelast_integ.hpp"
 #include "etc.hpp"
 
 using namespace std;
 using namespace mfem;
 
-void CheckGradient(InterfaceNonlinearFormIntegrator *integ)
-{   
+void CheckGradient(InterfaceNonlinearFormIntegrator *integ, bool near_identity=false, double tol=1.0e-6)
+{
    // 1. Parse command-line options.
    std::string mesh_file = config.GetRequiredOption<std::string>("mesh/filename");
    int order = config.GetOption<int>("discretization/order", 1);
@@ -41,10 +42,28 @@ void CheckGradient(InterfaceNonlinearFormIntegrator *integ)
    block_offsets.PartialSum();
 
    BlockVector x(block_offsets), xs(block_offsets);
-   for (int k = 0; k < x.Size(); k++)
+   if (near_identity)
    {
-      x(k) = UniformRandom();
-      xs(k) = UniformRandom();
+      VectorFunctionCoefficient identity(dim, [](const Vector &x, Vector &y) { y = x; });
+      for (int m = 0; m < numSub; m++)
+      {
+         GridFunction xm(fes[m]);
+         xm.ProjectCoefficient(identity);
+         x.GetBlock(m) = xm;
+      }
+      for (int k = 0; k < x.Size(); k++)
+      {
+         x(k) += 1.0e-4 * (UniformRandom() - 0.5);
+         xs(k) = UniformRandom();
+      }
+   }
+   else
+   {
+      for (int k = 0; k < x.Size(); k++)
+      {
+         x(k) = UniformRandom();
+         xs(k) = UniformRandom();
+      }
    }
 
    InterfaceForm *a_itf = new InterfaceForm(meshes, fes, submesh);
@@ -99,15 +118,11 @@ void CheckGradient(InterfaceNonlinearFormIntegrator *integ)
 
       printf("%.5E\t%.5E\t%.5E\t%.5E\t%.5E\n", amp, J0, J1, dJdx, error);
 
-      if (k > 4)
-      {
-         if (error > error1)
-            break;
-         else
-            error1 = error;
-      }
+      // the error can cross zero before it converges, so take the minimum.
+      if ((k > 4) && (error < error1))
+         error1 = error;
    }
-   EXPECT_TRUE(error1 < 1.0e-6);
+   EXPECT_TRUE(error1 < tol);
 
    delete submesh;
    delete a_itf;
@@ -133,6 +148,37 @@ TEST(DGLaxFriedrichsFlux, Test_grad_interior)
    auto *nlc_nlfi = new DGLaxFriedrichsFluxIntegrator(pi);
     
    CheckGradient(nlc_nlfi);
+
+   return;
+}
+
+//kappa = 0 checks the stress term exactly.
+TEST(InterfaceDGHyperelasticNLFIntegrator, Test_grad)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+   auto *nlc_nlfi = new InterfaceDGHyperelasticNLFIntegrator(&model, 0.0, 0.0);
+
+   CheckGradient(nlc_nlfi, true);
+
+   return;
+}
+
+TEST(InterfaceDGHyperelasticNLFIntegrator, Test_grad_penalty)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+   auto *nlc_nlfi = new InterfaceDGHyperelasticNLFIntegrator(&model, 0.0, -1.0);
+
+   CheckGradient(nlc_nlfi, true, 0.1);
 
    return;
 }

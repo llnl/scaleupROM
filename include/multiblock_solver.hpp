@@ -210,7 +210,7 @@ public:
    void LoadROMLinElems(const std::string &filename)
    { assert(rom_elems); rom_elems->Load(filename); }
 
-   void AssembleROMMat();
+   virtual void AssembleROMMat();
 
    virtual bool Solve(SampleGenerator *sample_generator = NULL) = 0;
 
