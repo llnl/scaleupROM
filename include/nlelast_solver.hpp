@@ -9,6 +9,8 @@
 #include "interfaceinteg.hpp"
 #include "mfem.hpp"
 #include "nlelast_integ.hpp"
+#include "rom_nonlinearform.hpp"
+#include "rom_interfaceform.hpp"
 
 // By convention we only use mfem namespace as default, not CAROM.
 using namespace mfem;
@@ -45,6 +47,36 @@ public:
    virtual Operator &GetGradient(const Vector &x) const;
 };
 
+// EQP ROM operator. Similar to SteadyNSEQPROM, but without a linear operator.
+class NLElastEQPROM : public Operator
+{
+protected:
+   bool direct_solve;
+
+   Array<ROMNonlinearForm *> hs; // not owned by NLElastEQPROM.
+   ROMInterfaceForm *itf = NULL; // not owned by NLElastEQPROM.
+
+   int numSub;
+   Array<int> block_offsets;
+   Array<Array<int> *> block_idxs;
+
+   mutable Vector x_comp, y_comp;
+   mutable SparseMatrix *jac_mono = NULL;
+   mutable HypreParMatrix *jac_hypre = NULL;
+
+   HYPRE_BigInt sys_glob_size;
+   mutable HYPRE_BigInt sys_row_starts[2];
+
+public:
+   NLElastEQPROM(ROMHandlerBase *rom_handler, Array<ROMNonlinearForm *> &hs_,
+                 ROMInterfaceForm *itf_, const bool direct_solve_=true);
+
+   virtual ~NLElastEQPROM();
+
+   virtual void Mult(const Vector &x, Vector &y) const;
+   virtual Operator &GetGradient(const Vector &x) const;
+};
+
 class NLElastSolver : public MultiBlockSolver
 {
 
@@ -71,6 +103,12 @@ protected:
 
    // Initial positions, the solution is the deformed position x + u.
    VectorFunctionCoefficient *init_x = NULL;
+
+   // EQP
+   const IntegrationRule *ir_nl = NULL;
+   const IntegrationRule *ir_face = NULL;
+   Array<ROMNonlinearForm *> comp_eqps, subdomain_eqps;
+   ROMInterfaceForm *itf_eqp = NULL;
 
 public:
    NLElastSolver(DGHyperelasticModel *_model = NULL);
@@ -109,14 +147,24 @@ public:
    virtual void SetupRHSBCOperators();
    virtual void SetupDomainBCOperators();
 
-   // Component-wise assembly
+   // Component-wise assembly, the linear ROM elements are zero.
    virtual void BuildCompROMLinElems() override;
    virtual void BuildBdrROMLinElems() override;
    virtual void BuildItfaceROMLinElems() override;
+   void AssembleROMMat() override;
 
    virtual void ProjectOperatorOnReducedBasis();
 
    virtual bool SetParameterizedProblem(ParameterizedProblem *problem) override;
+
+   // EQP
+   virtual void InitROMHandler() override;
+   virtual void AllocateROMNlinElems() override;
+   virtual void TrainROMEQPElems(SampleGenerator *sample_generator) override;
+   virtual void SaveROMNlinElems(const std::string &input_prefix) override;
+   virtual void LoadROMNlinElems(const std::string &input_prefix) override;
+   virtual void AssembleROMNlinOper() override;
+   virtual void SolveROM() override;
 };
 
 #endif

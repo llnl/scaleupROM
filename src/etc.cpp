@@ -23,11 +23,6 @@ int UniformRandom(const int &min, const int &max)
    return dis_int(gen);
 }
 
-void SetUniformRandomSeed(const unsigned seed)
-{
-   gen.seed(seed);
-}
-
 bool FileExists(const std::string& name)
 {
    std::ifstream f(name.c_str());

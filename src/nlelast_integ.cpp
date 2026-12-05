@@ -540,6 +540,51 @@ void DGHyperelasticNLFIntegrator::AssembleFaceGrad(const FiniteElement &el1,
    AddJmat(jmat, elmat);
 }
 
+void DGHyperelasticNLFIntegrator::AssembleQuadratureVector(
+   const FiniteElement &el1, const FiniteElement &el2,
+   FaceElementTransformations &T, const IntegrationPoint &ip,
+   const double &iw, const Vector &eltest, Vector &elquad)
+{
+   const int dim = el1.GetDim();
+   const int ndofs1 = el1.GetDof();
+   const int ndofs2 = (T.Elem2No >= 0) ? el2.GetDof() : 0;
+
+   elquad.SetSize(dim*(ndofs1 + ndofs2));
+   elquad = 0.0;
+
+   model->SetTransformation(T);
+   SetSizes(dim, ndofs1, ndofs2, eltest);
+
+   const double w = ndofs2 ? (iw/2.0) : iw;
+   AssemblePointVector(el1, el2, T, ip, w, ndofs2, eltest, elquad);
+
+   elquad *= -1.0;
+}
+
+void DGHyperelasticNLFIntegrator::AssembleQuadratureGrad(
+   const FiniteElement &el1, const FiniteElement &el2,
+   FaceElementTransformations &T, const IntegrationPoint &ip,
+   const double &iw, const Vector &eltest, DenseMatrix &quadmat)
+{
+   const int dim = el1.GetDim();
+   const int ndofs1 = el1.GetDof();
+   const int ndofs2 = (T.Elem2No >= 0) ? el2.GetDof() : 0;
+   const int nvdofs = dim*(ndofs1 + ndofs2);
+
+   quadmat.SetSize(nvdofs);
+   quadmat = 0.0;
+   jmat.SetSize(nvdofs);
+   jmat = 0.0;
+
+   model->SetTransformation(T);
+   SetSizes(dim, ndofs1, ndofs2, eltest);
+
+   const double w = ndofs2 ? (iw/2.0) : iw;
+   AssemblePointGrad(el1, el2, T, ip, w, ndofs2, quadmat);
+
+   AddJmat(jmat, quadmat);
+}
+
 void HyperelasticNLFIntegratorHR::AssembleElementVector(const FiniteElement &el,
                                                         ElementTransformation &Ttr,
                                                         const Vector &elfun,
@@ -645,6 +690,64 @@ void HyperelasticNLFIntegratorHR::AssembleH(const int dim, const int dof, const 
          }
       }
    }
+}
+
+void HyperelasticNLFIntegratorHR::AssembleQuadratureVector(
+   const FiniteElement &el, ElementTransformation &T, const IntegrationPoint &ip,
+   const double &iw, const Vector &eltest, Vector &elquad)
+{
+   int dof = el.GetDof(), dim = el.GetDim();
+
+   DSh.SetSize(dof, dim);
+   DS.SetSize(dof, dim);
+   Jrt.SetSize(dim);
+   Jpt.SetSize(dim);
+   P.SetSize(dim);
+   PMatI.UseExternalData(const_cast<double *>(eltest.GetData()), dof, dim);
+   elquad.SetSize(dof*dim);
+   elquad = 0.0;
+   PMatO.UseExternalData(elquad.GetData(), dof, dim);
+
+   model->SetTransformation(T);
+   T.SetIntPoint(&ip);
+   CalcInverse(T.Jacobian(), Jrt);
+
+   el.CalcDShape(ip, DSh);
+   Mult(DSh, Jrt, DS);
+   MultAtB(PMatI, DS, Jpt);
+
+   model->EvalP(Jpt, P);
+
+   P *= iw * T.Weight();
+   AddMultABt(DS, P, PMatO);
+}
+
+void HyperelasticNLFIntegratorHR::AssembleQuadratureGrad(
+   const FiniteElement &el, ElementTransformation &T, const IntegrationPoint &ip,
+   const double &iw, const Vector &eltest, DenseMatrix &quadmat)
+{
+   int dof = el.GetDof(), dim = el.GetDim();
+   Dmat.SetSize(dim * dim, dim * dof);
+
+   DSh.SetSize(dof, dim);
+   DS.SetSize(dof, dim);
+   Jrt.SetSize(dim);
+   Jpt.SetSize(dim);
+   PMatI.UseExternalData(const_cast<double *>(eltest.GetData()), dof, dim);
+   quadmat.SetSize(dof*dim);
+   quadmat = 0.0;
+
+   model->SetTransformation(T);
+   T.SetIntPoint(&ip);
+   CalcInverse(T.Jacobian(), Jrt);
+
+   el.CalcDShape(ip, DSh);
+   Mult(DSh, Jrt, DS);
+   MultAtB(PMatI, DS, Jpt);
+
+   model->SetMatParam(T, ip);
+   model->EvalDmat(dim, dof, DS, Jpt, Dmat);
+   AssembleH(dim, dof, iw * T.Weight(), DS, quadmat);
 }
 
 void InterfaceDGHyperelasticNLFIntegrator::SetSizes(const int dim, const int ndofs1, const int ndofs2,
@@ -927,6 +1030,53 @@ void InterfaceDGHyperelasticNLFIntegrator::AssembleInterfaceGrad(
    }
 
    SplitMatrix(dim, ndofs1, ndofs2, elmats);
+}
+
+void InterfaceDGHyperelasticNLFIntegrator::AssembleQuadratureVector(
+   const FiniteElement &el1, const FiniteElement &el2,
+   FaceElementTransformations &Tr1, FaceElementTransformations &Tr2,
+   const IntegrationPoint &ip, const double &iw,
+   const Vector &eltest1, const Vector &eltest2, Vector &elquad1, Vector &elquad2)
+{
+   const int dim = el1.GetDim();
+   const int ndofs1 = el1.GetDof();
+   const int ndofs2 = el2.GetDof();
+   const int nvdofs = dim*(ndofs1 + ndofs2);
+
+   elfun_all.SetSize(nvdofs);
+   elfun_all.SetVector(eltest1, 0);
+   elfun_all.SetVector(eltest2, dim*ndofs1);
+   elvect_all.SetSize(nvdofs);
+   elvect_all = 0.0;
+
+   SetSizes(dim, ndofs1, ndofs2, eltest1, eltest2);
+
+   AssemblePointVector(el1, el2, Tr1, Tr2, ip, iw/2.0);
+
+   SplitVector(dim, ndofs1, ndofs2, elquad1, elquad2);
+}
+
+void InterfaceDGHyperelasticNLFIntegrator::AssembleQuadratureGrad(
+   const FiniteElement &el1, const FiniteElement &el2,
+   FaceElementTransformations &Tr1, FaceElementTransformations &Tr2,
+   const IntegrationPoint &ip, const double &iw,
+   const Vector &eltest1, const Vector &eltest2, Array2D<DenseMatrix*> &quadmats)
+{
+   const int dim = el1.GetDim();
+   const int ndofs1 = el1.GetDof();
+   const int ndofs2 = el2.GetDof();
+   const int nvdofs = dim*(ndofs1 + ndofs2);
+
+   elmat_all.SetSize(nvdofs);
+   elmat_all = 0.0;
+   jmat.SetSize(nvdofs);
+   jmat = 0.0;
+
+   SetSizes(dim, ndofs1, ndofs2, eltest1, eltest2);
+
+   AssemblePointGrad(el1, el2, Tr1, Tr2, ip, iw/2.0);
+
+   SplitMatrix(dim, ndofs1, ndofs2, quadmats);
 }
 
 } // namespace mfem

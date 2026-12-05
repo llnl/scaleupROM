@@ -276,7 +276,6 @@ TEST(TemamTrilinearFormIntegrator, Test_grad)
 
 TEST(HyperelasticNLFIntegratorHR, Test_grad)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
    config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
@@ -299,7 +298,6 @@ TEST(HyperelasticNLFIntegratorHR, Test_grad)
 */
 TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
    config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
@@ -318,7 +316,6 @@ TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr)
 
 TEST(DGHyperelasticNLFIntegrator, Test_grad_int)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
    config.dict_["mesh"]["filename"] = "meshes/test.2x1.mesh";
@@ -336,7 +333,6 @@ TEST(DGHyperelasticNLFIntegrator, Test_grad_int)
 
 TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr_penalty)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
    config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
@@ -355,7 +351,6 @@ TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr_penalty)
 
 TEST(DGHyperelasticNLFIntegrator, Test_grad_int_penalty)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
    config.dict_["mesh"]["filename"] = "meshes/test.2x1.mesh";

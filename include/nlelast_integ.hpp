@@ -109,6 +109,22 @@ namespace mfem
                                     FaceElementTransformations &Tr,
                                     const Vector &elfun, DenseMatrix &elmat);
 
+      virtual void AssembleQuadratureVector(const FiniteElement &el1,
+                                            const FiniteElement &el2,
+                                            FaceElementTransformations &T,
+                                            const IntegrationPoint &ip,
+                                            const double &iw,
+                                            const Vector &eltest,
+                                            Vector &elquad) override;
+
+      virtual void AssembleQuadratureGrad(const FiniteElement &el1,
+                                          const FiniteElement &el2,
+                                          FaceElementTransformations &T,
+                                          const IntegrationPoint &ip,
+                                          const double &iw,
+                                          const Vector &eltest,
+                                          DenseMatrix &quadmat) override;
+
    protected:
       DGHyperelasticModel *model;
       double alpha, kappa;
@@ -185,6 +201,20 @@ namespace mfem
 
       virtual void AssembleH(const int dim, const int dof, const double w,
                              const DenseMatrix &J, DenseMatrix &elmat);
+
+      virtual void AssembleQuadratureVector(const FiniteElement &el,
+                                            ElementTransformation &T,
+                                            const IntegrationPoint &ip,
+                                            const double &iw,
+                                            const Vector &eltest,
+                                            Vector &elquad) override;
+
+      virtual void AssembleQuadratureGrad(const FiniteElement &el,
+                                          ElementTransformation &T,
+                                          const IntegrationPoint &ip,
+                                          const double &iw,
+                                          const Vector &eltest,
+                                          DenseMatrix &quadmat) override;
    };
 
    // Interface integrator for nonlinear elastic DG, same as the interior faces of DGHyperelasticNLFIntegrator.
@@ -207,6 +237,24 @@ namespace mfem
                                          FaceElementTransformations &Tr2,
                                          const Vector &elfun1, const Vector &elfun2,
                                          Array2D<DenseMatrix*> &elmats) override;
+
+      virtual void AssembleQuadratureVector(const FiniteElement &el1,
+                                            const FiniteElement &el2,
+                                            FaceElementTransformations &Tr1,
+                                            FaceElementTransformations &Tr2,
+                                            const IntegrationPoint &ip,
+                                            const double &iw,
+                                            const Vector &eltest1, const Vector &eltest2,
+                                            Vector &elquad1, Vector &elquad2) override;
+
+      virtual void AssembleQuadratureGrad(const FiniteElement &el1,
+                                          const FiniteElement &el2,
+                                          FaceElementTransformations &Tr1,
+                                          FaceElementTransformations &Tr2,
+                                          const IntegrationPoint &ip,
+                                          const double &iw,
+                                          const Vector &eltest1, const Vector &eltest2,
+                                          Array2D<DenseMatrix*> &quadmats) override;
 
    protected:
       DGHyperelasticModel *model;

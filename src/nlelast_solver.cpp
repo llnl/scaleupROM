@@ -92,6 +92,98 @@ Operator& NLElastOperator::GetGradient(const Vector &x) const
       return *mono_jac;
 }
 
+/* NLElastEQPROM */
+
+NLElastEQPROM::NLElastEQPROM(ROMHandlerBase *rom_handler, Array<ROMNonlinearForm *> &hs_,
+                             ROMInterfaceForm *itf_, const bool direct_solve_)
+   : Operator(rom_handler->GetOperator()->Height(), rom_handler->GetOperator()->Width()),
+     hs(hs_), itf(itf_), numSub(hs_.Size()),
+     block_offsets(*rom_handler->GetBlockOffsets()), direct_solve(direct_solve_)
+{
+   assert(block_offsets.Size() == numSub + 1);
+
+   // TODO: this needs to be changed for parallel implementation.
+   sys_glob_size = height;
+   sys_row_starts[0] = 0;
+   sys_row_starts[1] = height;
+
+   block_idxs.SetSize(numSub);
+   for (int m = 0; m < numSub; m++)
+   {
+      block_idxs[m] = new Array<int>(block_offsets[m+1] - block_offsets[m]);
+      for (int k = 0, idx = block_offsets[m]; k < block_idxs[m]->Size(); k++, idx++)
+         (*block_idxs[m])[k] = idx;
+   }
+}
+
+NLElastEQPROM::~NLElastEQPROM()
+{
+   DeletePointers(block_idxs);
+   delete jac_mono;
+   delete jac_hypre;
+}
+
+void NLElastEQPROM::Mult(const Vector &x, Vector &y) const
+{
+   y = 0.0;
+   for (int m = 0; m < numSub; m++)
+   {
+      x_comp.MakeRef(const_cast<Vector &>(x), block_offsets[m], block_offsets[m+1] - block_offsets[m]);
+      y_comp.MakeRef(y, block_offsets[m], block_offsets[m+1] - block_offsets[m]);
+      hs[m]->AddMult(x_comp, y_comp);
+   }
+
+   if (itf) itf->InterfaceAddMult(x, y);
+}
+
+Operator& NLElastEQPROM::GetGradient(const Vector &x) const
+{
+   delete jac_mono;
+   delete jac_hypre;
+   jac_mono = new SparseMatrix(height, width);
+   jac_hypre = NULL;
+
+   if (itf)
+   {
+      Array2D<SparseMatrix *> mats(numSub, numSub);
+      for (int i = 0; i < numSub; i++)
+         for (int j = 0; j < numSub; j++)
+            mats(i, j) = new SparseMatrix(block_offsets[i+1] - block_offsets[i],
+                                          block_offsets[j+1] - block_offsets[j]);
+
+      itf->InterfaceGetGradient(x, mats);
+
+      DenseMatrix dmat;
+      for (int i = 0; i < numSub; i++)
+         for (int j = 0; j < numSub; j++)
+         {
+            mats(i, j)->Finalize();
+            mats(i, j)->ToDenseMatrix(dmat);
+            jac_mono->AddSubMatrix(*block_idxs[i], *block_idxs[j], dmat);
+         }
+      DeletePointers(mats);
+   }
+
+   DenseMatrix *jac_comp;
+   for (int m = 0; m < numSub; m++)
+   {
+      x_comp.MakeRef(const_cast<Vector &>(x), block_offsets[m], block_offsets[m+1] - block_offsets[m]);
+
+      // NOTE: jac_comp is owned by hs[m].
+      jac_comp = dynamic_cast<DenseMatrix *>(&hs[m]->GetGradient(x_comp));
+      jac_mono->AddSubMatrix(*block_idxs[m], *block_idxs[m], *jac_comp);
+   }
+   jac_mono->Finalize();
+
+   if (direct_solve)
+   {
+      jac_hypre = new HypreParMatrix(MPI_COMM_SELF, sys_glob_size, sys_row_starts, jac_mono);
+      return *jac_hypre;
+   }
+   else
+      return *jac_mono;
+}
+
 /* NLElastSolver */
 
 NLElastSolver::NLElastSolver(DGHyperelasticModel *_model)
@@ -516,17 +608,413 @@ void NLElastSolver::ProjectOperatorOnReducedBasis()
    mfem_error("NLElastSolver::ProjectOperatorOnReducedBasis is not implemented yet!\n");
 }
 
+// The operator is fully nonlinear, the zero blocks only set the ROM sizes.
+static SparseMatrix* ZeroROMBlock(const int nrows, const int ncols)
+{
+   SparseMatrix *mat = new SparseMatrix(nrows, ncols);
+   for (int i = 0; i < nrows; i++)
+      for (int j = 0; j < ncols; j++)
+         mat->Set(i, j, 0.0);
+   mat->Finalize(0);
+   return mat;
+}
+
 void NLElastSolver::BuildCompROMLinElems()
 {
-   mfem_error("NLElastSolver::BuildCompROMLinElems is not implemented yet!\n");
+   assert(rom_handler->BasisLoaded());
+   assert(rom_elems);
+
+   DenseMatrix *basis;
+   for (int c = 0; c < topol_handler->GetNumComponents(); c++)
+   {
+      rom_handler->GetReferenceBasis(c, basis);
+      rom_elems->comp[c]->SetSize(1, 1);
+      (*rom_elems->comp[c])(0, 0) = ZeroROMBlock(basis->NumCols(), basis->NumCols());
+   }
 }
 
 void NLElastSolver::BuildBdrROMLinElems()
 {
-   mfem_error("NLElastSolver::BuildBdrROMLinElems is not implemented yet!\n");
+   assert(rom_handler->BasisLoaded());
+   assert(rom_elems);
+
+   DenseMatrix *basis;
+   for (int c = 0; c < topol_handler->GetNumComponents(); c++)
+   {
+      Mesh *comp = topol_handler->GetComponentMesh(c);
+      assert(rom_elems->bdr[c]->Size() == comp->bdr_attributes.Size());
+      rom_handler->GetReferenceBasis(c, basis);
+
+      MatrixBlocks *bdr_mat;
+      for (int b = 0; b < comp->bdr_attributes.Size(); b++)
+      {
+         bdr_mat = (*rom_elems->bdr[c])[b];
+         bdr_mat->SetSize(1, 1);
+         (*bdr_mat)(0, 0) = ZeroROMBlock(basis->NumCols(), basis->NumCols());
+      }
+   }
 }
 
 void NLElastSolver::BuildItfaceROMLinElems()
 {
-   mfem_error("NLElastSolver::BuildItfaceROMLinElems is not implemented yet!\n");
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+   assert(rom_handler->BasisLoaded());
+   assert(rom_elems);
+
+   const int num_ref_ports = topol_handler->GetNumRefPorts();
+   for (int p = 0; p < num_ref_ports; p++)
+   {
+      assert(rom_elems->port[p]->nrows == 2);
+      assert(rom_elems->port[p]->ncols == 2);
+
+      int c1, c2;
+      topol_handler->GetComponentPair(p, c1, c2);
+
+      Array<int> c_idx(2);
+      c_idx[0] = c1;
+      c_idx[1] = c2;
+
+      DenseMatrix *basis_i, *basis_j;
+      for (int i = 0; i < 2; i++)
+         for (int j = 0; j < 2; j++)
+         {
+            rom_handler->GetReferenceBasis(c_idx[i], basis_i);
+            rom_handler->GetReferenceBasis(c_idx[j], basis_j);
+            (*rom_elems->port[p])(i, j) = ZeroROMBlock(basis_i->NumCols(), basis_j->NumCols());
+         }
+   }  // for (int p = 0; p < num_ref_ports; p++)
+}
+
+void NLElastSolver::AssembleROMMat()
+{
+   const Array<int> *rom_block_offsets = rom_handler->GetBlockOffsets();
+   BlockMatrix *romMat = new BlockMatrix(*rom_block_offsets);
+   romMat->owns_blocks = true;
+
+   MultiBlockSolver::AssembleROMMat(*romMat);
+
+   romMat->Finalize();
+   // The zero matrix cannot be factorized.
+   rom_handler->SetRomMat(romMat, false);
+}
+
+void NLElastSolver::InitROMHandler()
+{
+   MultiBlockSolver::InitROMHandler();
+
+   rom_handler->SetNonlinearMode(nonlinear_mode);
+   if (rom_handler->GetNonlinearHandling() != NonlinearHandling::EQP)
+      mfem_error("NLElastSolver::InitROMHandler - only EQP is supported!\n");
+
+   subdomain_eqps.SetSize(numSub);
+   subdomain_eqps = NULL;
+
+   if (topol_mode == TopologyHandlerMode::COMPONENT)
+      itf_eqp = new ROMInterfaceForm(meshes, fes, comp_fes, topol_handler);
+}
+
+void NLElastSolver::AllocateROMNlinElems()
+{
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+   assert(rom_handler->BasisLoaded());
+
+   if (config.GetOption<bool>("model_reduction/eqp/precompute", false))
+      mfem_error("NLElastSolver::AllocateROMNlinElems - precompute is not supported!\n");
+
+   // Same order as the FOM domain integrator.
+   const FiniteElement *fe = comp_fes[0]->GetFE(0);
+   const int intorder = 2 * fe->GetOrder() + 3;
+   ir_nl = &IntRules.Get(fe->GetGeomType(), intorder);
+   ir_face = &IntRules.Get(topol_handler->GetComponentMesh(0)->GetFaceGeometry(0), intorder);
+
+   const int num_comp = topol_handler->GetNumComponents();
+   comp_eqps.SetSize(num_comp);
+   comp_eqps = NULL;
+
+   DenseMatrix *basis;
+   HyperReductionIntegrator *nl_integ_tmp = NULL;
+   for (int c = 0; c < num_comp; c++)
+   {
+      rom_handler->GetReferenceBasis(c, basis);
+
+      comp_eqps[c] = new ROMNonlinearForm(basis->NumCols(), comp_fes[c]);
+
+      nl_integ_tmp = new HyperelasticNLFIntegratorHR(model);
+      nl_integ_tmp->SetIntRule(ir_nl);
+      comp_eqps[c]->AddDomainIntegrator(nl_integ_tmp);
+
+      if (full_dg)
+      {
+         nl_integ_tmp = new DGHyperelasticNLFIntegrator(model, alpha, kappa);
+         nl_integ_tmp->SetIntRule(ir_face);
+         comp_eqps[c]->AddInteriorFaceIntegrator(nl_integ_tmp);
+      }
+
+      /* boundary integrators, the Dirichlet data is set in AssembleROMNlinOper */
+      Mesh *comp = topol_handler->GetComponentMesh(c);
+      for (int b = 0; b < comp->bdr_attributes.Size(); b++)
+      {
+         Array<int> bdr_marker(comp->bdr_attributes.Max());
+         bdr_marker = 0;
+         bdr_marker[comp->bdr_attributes[b] - 1] = 1;
+
+         nl_integ_tmp = new DGHyperelasticNLFIntegrator(model, alpha, kappa);
+         nl_integ_tmp->SetIntRule(ir_face);
+         comp_eqps[c]->AddBdrFaceIntegrator(nl_integ_tmp, bdr_marker);
+      }
+
+      comp_eqps[c]->SetBasis(*basis);
+      comp_eqps[c]->SetPrecomputeMode(false);
+   }  // for (int c = 0; c < num_comp; c++)
+
+   /* allocate rom interface form */
+   assert(itf_eqp);
+   InterfaceNonlinearFormIntegrator *itf_integ = new InterfaceDGHyperelasticNLFIntegrator(model, alpha, kappa);
+   itf_integ->SetIntRule(ir_face);
+   itf_eqp->AddInterfaceIntegrator(itf_integ);
+
+   for (int c = 0; c < num_comp; c++)
+   {
+      rom_handler->GetReferenceBasis(c, basis);
+      itf_eqp->SetBasisAtComponent(c, *basis);
+   }
+   itf_eqp->UpdateBlockOffsets();
+   itf_eqp->SetPrecomputeMode(false);
+}
+
+void NLElastSolver::TrainROMEQPElems(SampleGenerator *sample_generator)
+{
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+
+   assert(sample_generator);
+   assert(rom_handler);
+   assert(rom_handler->BasisLoaded());
+
+   const int num_comp = topol_handler->GetNumComponents();
+   assert(comp_eqps.Size() == num_comp);
+
+   double eqp_tol = config.GetOption<double>("model_reduction/eqp/relative_tolerance", 1.0e-2);
+
+   /* EQP NNLS for each reference ROM component */
+   BasisTag basis_tag;
+   for (int c = 0; c < num_comp; c++)
+   {
+      basis_tag = rom_handler->GetRefBasisTag(c);
+
+      std::shared_ptr<const CAROM::Matrix> snapshots = sample_generator->LookUpSnapshot(basis_tag);
+      comp_eqps[c]->TrainEQP(*snapshots, eqp_tol);
+   }
+
+   eqp_tol = config.GetOption<double>("model_reduction/eqp/interface/relative_tolerance", eqp_tol);
+
+   /* EQP NNLS for interface ROM, for each reference port */
+   for (int p = 0; p < topol_handler->GetNumRefPorts(); p++)
+   {
+      int c1, c2, a1, a2;
+      topol_handler->GetRefPortInfo(p, c1, c2, a1, a2);
+
+      PortTag tag = {.Mesh1 = topol_handler->GetComponentName(c1),
+                     .Mesh2 = topol_handler->GetComponentName(c2),
+                     .Attr1 = a1, .Attr2 = a2};
+
+      /* Load snapshot matrices for the reference port */
+      BasisTag basis_tag1 = rom_handler->GetRefBasisTag(c1);
+      BasisTag basis_tag2 = rom_handler->GetRefBasisTag(c2);
+
+      std::shared_ptr<const CAROM::Matrix> snapshots1 = sample_generator->LookUpSnapshot(basis_tag1);
+      std::shared_ptr<const CAROM::Matrix> snapshots2;
+      if (basis_tag1 == basis_tag2)
+         snapshots2 = snapshots1;
+      else
+         snapshots2 = sample_generator->LookUpSnapshot(basis_tag2);
+
+      /* Load column indices for the reference port */
+      Array2D<int> *port_colidx = sample_generator->LookUpSnapshotPortColOffsets(tag);
+
+      itf_eqp->TrainEQPForRefPort(p, *snapshots1, *snapshots2, *port_colidx, eqp_tol);
+   }  // for (int p = 0; p < topol_handler->GetNumRefPorts(); p++)
+}
+
+void NLElastSolver::SaveROMNlinElems(const std::string &input_prefix)
+{
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+
+   /*
+      TODO(kevin): this is a boilerplate for parallel POD/EQP training.
+      Full parallelization will save EQ points/weights in a parallel way.
+   */
+   if (rank == 0)
+   {
+      std::string filename = input_prefix + ".eqp.h5";
+      hid_t file_id;
+      herr_t errf = 0;
+      file_id = H5Fcreate(filename.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+      assert(file_id >= 0);
+
+      hid_t grp_id;
+      grp_id = H5Gcreate(file_id, "components", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+      assert(grp_id >= 0);
+
+      const int num_comp = topol_handler->GetNumComponents();
+      assert(comp_eqps.Size() == num_comp);
+
+      hdf5_utils::WriteAttribute(grp_id, "number_of_components", num_comp);
+
+      std::string dset_name;
+      for (int c = 0; c < num_comp; c++)
+      {
+         assert(comp_eqps[c]);
+         dset_name = topol_handler->GetComponentName(c);
+
+         comp_eqps[c]->SaveEQPForIntegrator(IntegratorType::DOMAIN, 0, grp_id, dset_name + "_integ0");
+         if (full_dg)
+            comp_eqps[c]->SaveEQPForIntegrator(IntegratorType::INTERIORFACE, 0, grp_id, dset_name + "_integ1");
+
+         Mesh *comp = topol_handler->GetComponentMesh(c);
+         for (int b = 0; b < comp->bdr_attributes.Size(); b++)
+            comp_eqps[c]->SaveEQPForIntegrator(IntegratorType::BDRFACE, b, grp_id,
+                                               dset_name + "_bdr" + std::to_string(b));
+      }  // for (int c = 0; c < num_comp; c++)
+
+      errf = H5Gclose(grp_id);
+      assert(errf >= 0);
+
+      itf_eqp->SaveEQPForIntegrator(0, file_id, "interface_integ0");
+
+      errf = H5Fclose(file_id);
+      assert(errf >= 0);
+   }
+   MPI_Barrier(MPI_COMM_WORLD);
+   return;
+}
+
+void NLElastSolver::LoadROMNlinElems(const std::string &input_prefix)
+{
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+   assert(rom_handler->BasisLoaded());
+
+   std::string filename = input_prefix + ".eqp.h5";
+   hid_t file_id;
+   herr_t errf = 0;
+   file_id = H5Fopen(filename.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+   assert(file_id >= 0);
+
+   hid_t grp_id;
+   grp_id = H5Gopen2(file_id, "components", H5P_DEFAULT);
+   assert(grp_id >= 0);
+
+   int num_comp;
+   hdf5_utils::ReadAttribute(grp_id, "number_of_components", num_comp);
+   assert(num_comp >= topol_handler->GetNumComponents());
+   assert(comp_eqps.Size() == topol_handler->GetNumComponents());
+
+   std::string dset_name;
+   for (int c = 0; c < topol_handler->GetNumComponents(); c++)
+   {
+      assert(comp_eqps[c]);
+      dset_name = topol_handler->GetComponentName(c);
+
+      comp_eqps[c]->LoadEQPForIntegrator(IntegratorType::DOMAIN, 0, grp_id, dset_name + "_integ0");
+      if (full_dg)
+         comp_eqps[c]->LoadEQPForIntegrator(IntegratorType::INTERIORFACE, 0, grp_id, dset_name + "_integ1");
+
+      Mesh *comp = topol_handler->GetComponentMesh(c);
+      for (int b = 0; b < comp->bdr_attributes.Size(); b++)
+         comp_eqps[c]->LoadEQPForIntegrator(IntegratorType::BDRFACE, b, grp_id,
+                                            dset_name + "_bdr" + std::to_string(b));
+   }  // for (int c = 0; c < num_comp; c++)
+
+   errf = H5Gclose(grp_id);
+   assert(errf >= 0);
+
+   itf_eqp->LoadEQPForIntegrator(0, file_id, "interface_integ0");
+
+   errf = H5Fclose(file_id);
+   assert(errf >= 0);
+}
+
+void NLElastSolver::AssembleROMNlinOper()
+{
+   assert(topol_mode == TopologyHandlerMode::COMPONENT);
+   assert(comp_eqps.Size() == topol_handler->GetNumComponents());
+
+   DenseMatrix *basis;
+   HyperReductionIntegrator *nl_integ_tmp = NULL;
+   for (int m = 0; m < numSub; m++)
+   {
+      int c_type = topol_handler->GetMeshType(m);
+      int idx = rom_handler->GetBlockIndex(m, 0);
+      rom_handler->GetDomainBasis(idx, basis);
+
+      subdomain_eqps[m] = new ROMNonlinearForm(basis->NumCols(), fes[m], false);
+
+      nl_integ_tmp = new HyperelasticNLFIntegratorHR(model);
+      nl_integ_tmp->SetIntRule(ir_nl);
+      subdomain_eqps[m]->AddDomainIntegrator(nl_integ_tmp);
+      subdomain_eqps[m]->SetDomainEQPElems(0,
+         comp_eqps[c_type]->GetEQPForIntegrator(IntegratorType::DOMAIN, 0));
+
+      if (full_dg)
+      {
+         nl_integ_tmp = new DGHyperelasticNLFIntegrator(model, alpha, kappa);
+         nl_integ_tmp->SetIntRule(ir_face);
+         subdomain_eqps[m]->AddInteriorFaceIntegrator(nl_integ_tmp);
+         subdomain_eqps[m]->SetInteriorEQPElems(0,
+            comp_eqps[c_type]->GetEQPForIntegrator(IntegratorType::INTERIORFACE, 0));
+      }
+
+      /* Dirichlet boundaries, same as SetupDomainBCOperators */
+      Array<int> *bdr_c2g = topol_handler->GetBdrAttrComponentToGlobalMap(m);
+      int bidx = 0;
+      for (int b = 0; b < bdr_c2g->Size(); b++)
+      {
+         int global_idx = global_bdr_attributes.Find((*bdr_c2g)[b]);
+         if (global_idx < 0) continue;
+         if (bdr_type[global_idx] != BoundaryType::DIRICHLET) continue;
+         if (!BCExistsOnBdr(global_idx)) continue;
+
+         nl_integ_tmp = new DGHyperelasticNLFIntegrator(model, alpha, kappa, bdr_coeffs[global_idx]);
+         nl_integ_tmp->SetIntRule(ir_face);
+         subdomain_eqps[m]->AddBdrFaceIntegrator(nl_integ_tmp, *bdr_markers[global_idx]);
+         subdomain_eqps[m]->SetBdrEQPElems(bidx,
+            comp_eqps[c_type]->GetEQPForIntegrator(IntegratorType::BDRFACE, b));
+         bidx++;
+      }  // for (int b = 0; b < bdr_c2g->Size(); b++)
+
+      subdomain_eqps[m]->SetBasis(*basis);
+      subdomain_eqps[m]->SetPrecomputeMode(false);
+   }  // for (int m = 0; m < numSub; m++)
+
+   /* ROMInterfaceForm is already loaded */
+}
+
+void NLElastSolver::SolveROM()
+{
+   // Newton starts from the projection of U, a random initial guess is not admissible.
+   if (!config.GetOption<bool>("rom_solver/use_restart", false))
+      mfem_error("NLElastSolver::SolveROM - rom_solver/use_restart must be true!\n");
+
+   // View vector for U.
+   BlockVector *U_domain = new BlockVector(U->GetData(), domain_offsets);
+
+   assert(subdomain_eqps.Size() == numSub);
+   for (int m = 0; m < numSub; m++) assert(subdomain_eqps[m]);
+   NLElastEQPROM *rom_oper = new NLElastEQPROM(rom_handler, subdomain_eqps, itf_eqp, direct_solve);
+
+   const int nsteps = config.GetOption<int>("solver/load_steps", 1);
+   const int print_level = config.GetOption<int>("rom_solver/print_level", 0);
+   for (int step = 1; step <= nsteps; step++)
+   {
+      const double t = double(step) / nsteps;
+      SetLoadFactor(t);
+      AssembleRHS();
+      if (nsteps > 1 && print_level >= 0)
+         printf("ROM load step %d/%d (t = %.3f)\n", step, nsteps, t);
+      ProjectRHSOnReducedBasis();
+
+      rom_handler->NonlinearSolve(*rom_oper, U_domain);
+   }
+
+   delete rom_oper;
+   delete U_domain;
 }

@@ -159,7 +159,6 @@ TEST(DGLaxFriedrichsFlux, Test_grad_interior)
 //kappa = 0 checks the stress term exactly.
 TEST(InterfaceDGHyperelasticNLFIntegrator, Test_grad)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
 
@@ -175,7 +174,6 @@ TEST(InterfaceDGHyperelasticNLFIntegrator, Test_grad)
 
 TEST(InterfaceDGHyperelasticNLFIntegrator, Test_grad_penalty)
 {
-   SetUniformRandomSeed(42);
    config = InputParser("inputs/dd_mms.yml");
    config.dict_["discretization"]["order"] = 1;
 

@@ -13,7 +13,6 @@ using namespace std;
 
 double UniformRandom();
 int UniformRandom(const int &min, const int &max);
-void SetUniformRandomSeed(const unsigned seed);
 
 template <typename T>
 inline void DeletePointers(Array<T*> &ptr_array)
