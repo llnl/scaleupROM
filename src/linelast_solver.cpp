@@ -10,6 +10,49 @@
 using namespace std;
 using namespace mfem;
 
+// A component sigma_ij or the von Mises stress of sigma = lambda * tr(eps) * I + 2 * mu * eps.
+
+class StressCoefficient : public Coefficient
+{
+public:
+   enum Type { COMPONENT, VON_MISES_PLANE_STRAIN, VON_MISES_PLANE_STRESS };
+
+private:
+   Coefficient &lambda, &mu;
+   Type type;
+   const GridFunction *u = NULL;
+   int i = 0, j = 0;
+   DenseMatrix grad;
+
+public:
+   StressCoefficient(Coefficient &lambda_, Coefficient &mu_, const Type type_ = COMPONENT)
+      : lambda(lambda_), mu(mu_), type(type_) {}
+
+   void SetDisplacement(const GridFunction &u_) { u = &u_; }
+   void SetComponent(const int i_, const int j_) { i = i_; j = j_; }
+
+   double Eval(ElementTransformation &T, const IntegrationPoint &ip) override
+   {
+      assert(u);
+      u->GetVectorGradient(T, grad);
+      const double L = lambda.Eval(T, ip), M = mu.Eval(T, ip);
+      const int d = grad.Height();
+      const double div = grad.Trace();
+
+      double s[3][3] = {{0.0}};
+      for (int a = 0; a < d; a++)
+         for (int b = 0; b < d; b++)
+            s[a][b] = ((a == b) ? L * div : 0.0) + M * (grad(a, b) + grad(b, a));
+      if (type == COMPONENT)
+         return s[i][j];
+
+      if ((d == 2) && (type == VON_MISES_PLANE_STRAIN))
+         s[2][2] = L * div;
+      return sqrt(0.5 * (pow(s[0][0] - s[1][1], 2) + pow(s[1][1] - s[2][2], 2) + pow(s[2][2] - s[0][0], 2))
+                  + 3.0 * (s[0][1] * s[0][1] + s[1][2] * s[1][2] + s[0][2] * s[0][2]));
+   }
+};
+
 LinElastSolver::LinElastSolver(TopologyHandler *input_topol_handler)
     : MultiBlockSolver(input_topol_handler)
 {
@@ -40,6 +83,19 @@ LinElastSolver::LinElastSolver(TopologyHandler *input_topol_handler)
    {
       fes[m] = new FiniteElementSpace(meshes[m], fec[0], udim);
    }
+
+   save_stress = config.GetOption<bool>("visualization/visualize_stress", false);
+   save_reaction = config.GetOption<bool>("visualization/visualize_reaction", false);
+
+   if (dim == 2)
+      stress_names = {"vonMises_planeStrain", "vonMises_planeStress"};
+   else
+      stress_names = {"vonMises"};
+   num_von_mises = stress_names.size();
+   const std::string xyz = "xyz";
+   for (int i = 0; i < dim; i++)
+      for (int j = i; j < dim; j++)
+         stress_names.push_back("stress_" + xyz.substr(i, 1) + xyz.substr(j, 1));
 }
 
 LinElastSolver::~LinElastSolver()
@@ -57,6 +113,15 @@ LinElastSolver::~LinElastSolver()
    delete mumps;
    delete init_x;
    
+   DeletePointers(stress_visual);
+   DeletePointers(stress_error_visual);
+   DeletePointers(global_stress_visual);
+   DeletePointers(global_stress_error_visual);
+   DeletePointers(stress_fes);
+   delete global_stress_fes;
+   DeletePointers(reaction_visual);
+   DeletePointers(global_reaction_visual);
+   delete reaction;
 }
 
 void LinElastSolver::SetupIC(std::function<void(const Vector &, double, Vector &)> F)
@@ -534,6 +599,12 @@ bool LinElastSolver::SetParameterizedProblem(ParameterizedProblem *problem)
    {
       SetupIC(*(problem->general_vector_ptr[0]));
    }
+
+   // The bending moment is centered on the loaded face, which depends on the mesh.
+   LinElastCWTrainBend *bend = dynamic_cast<LinElastCWTrainBend *>(problem);
+   if (bend)
+      bend->SetLoadedFaceGeometry(meshes);
+
    // LinElastSolver does not fail in SetParameterizedProblem.
    return true;
 }
@@ -636,3 +707,168 @@ void LinElastSolver::BuildItfaceROMLinElems()
    }  // for (int p = 0; p < num_ref_ports; p++)
 }
 void LinElastSolver::SanityCheckOnCoeffs() { "LinElastSolver::SanityCheckOnCoeffs is not implemented yet!\n"; }
+
+void LinElastSolver::InitVisualization(const std::string& output_path)
+{
+   MultiBlockSolver::InitVisualization(output_path);
+   if (!visual.save) return;
+
+   if (save_stress)
+   {
+      const int ns = stress_names.size();
+      stress_fes.SetSize(numSub);
+      stress_visual.SetSize(numSub * ns);
+      stress_error_visual.SetSize(numSub * ns);
+      stress_error_visual = NULL;
+      for (int m = 0; m < numSub; m++)
+      {
+         stress_fes[m] = new FiniteElementSpace(meshes[m], fec[0]);
+         for (int s = 0, k = m * ns; s < ns; s++, k++)
+         {
+            stress_visual[k] = new GridFunction(stress_fes[m]);
+            if (visual.save_error)
+               stress_error_visual[k] = new GridFunction(stress_fes[m]);
+         }
+      }
+
+      if (visual.unified_view)
+      {
+         global_stress_fes = new FiniteElementSpace(pmesh, fec[0]);
+         global_stress_visual.SetSize(ns);
+         global_stress_error_visual.SetSize(ns);
+         global_stress_error_visual = NULL;
+         for (int s = 0; s < ns; s++)
+         {
+            global_stress_visual[s] = new GridFunction(global_stress_fes);
+            if (visual.save_error)
+               global_stress_error_visual[s] = new GridFunction(global_stress_fes);
+         }
+      }
+
+      for (int s = 0; s < ns; s++)
+      {
+         RegisterVisualField(stress_names[s], stress_visual, s, ns, global_stress_visual);
+         // von Mises stress is not linear in u, so only the component errors are meaningful.
+         if (visual.save_error && (s >= num_von_mises))
+            RegisterVisualField(stress_names[s] + "_error", stress_error_visual, s, ns, global_stress_error_visual);
+      }
+   }
+
+   if (save_reaction)
+   {
+      reaction = new BlockVector(var_offsets);
+      (*reaction) = 0.0;
+      reaction_visual.SetSize(numSub);
+      for (int m = 0; m < numSub; m++)
+         reaction_visual[m] = new GridFunction(fes[m], reaction->GetBlock(m), 0);
+
+      if (visual.unified_view)
+      {
+         global_reaction_visual.SetSize(1);
+         global_reaction_visual[0] = new GridFunction(global_fes[0]);
+      }
+      RegisterVisualField("reaction", reaction_visual, 0, 1, global_reaction_visual);
+   }
+}
+
+void LinElastSolver::RegisterVisualField(const std::string &name, Array<GridFunction *> &gfs, const int k,
+                                         const int stride, Array<GridFunction *> &global_gfs)
+{
+   if (visual.unified_view)
+   {
+      paraviewColls[0]->RegisterField(name.c_str(), global_gfs[k]);
+      return;
+   }
+
+   for (int m = 0; m < numSub; m++)
+      if (paraviewColls[m])
+         paraviewColls[m]->RegisterField(name.c_str(), gfs[m * stride + k]);
+}
+
+void LinElastSolver::ProjectStress(const Array<GridFunction *> &disp, Array<GridFunction *> &stress)
+{
+   const int ns = stress_names.size();
+   for (int m = 0; m < numSub; m++)
+   {
+      StressCoefficient vm_strain(*lambda_c[m], *mu_c[m], StressCoefficient::VON_MISES_PLANE_STRAIN);
+      StressCoefficient vm_stress(*lambda_c[m], *mu_c[m], StressCoefficient::VON_MISES_PLANE_STRESS);
+      StressCoefficient sigma(*lambda_c[m], *mu_c[m]);
+      vm_strain.SetDisplacement(*disp[m]);
+      vm_stress.SetDisplacement(*disp[m]);
+      sigma.SetDisplacement(*disp[m]);
+
+      stress[m * ns]->ProjectCoefficient(vm_strain);
+      if (num_von_mises == 2)
+         stress[m * ns + 1]->ProjectCoefficient(vm_stress);
+      for (int i = 0, s = m * ns + num_von_mises; i < dim; i++)
+         for (int j = i; j < dim; j++, s++)
+         {
+            sigma.SetComponent(i, j);
+            stress[s]->ProjectCoefficient(sigma);
+         }
+   }
+}
+
+void LinElastSolver::SaveVisualization()
+{
+   if (!visual.save) return;
+
+   if (save_stress)
+   {
+      const int ns = stress_names.size();
+      ProjectStress(us, stress_visual);
+      // stress is linear in u, so the stress of the error field is the stress error.
+      if (visual.save_error)
+         ProjectStress(error_visual, stress_error_visual);
+
+      if (visual.unified_view)
+      {
+         topol_handler->TransferToGlobal(stress_visual, global_stress_visual, ns);
+         if (visual.save_error)
+            topol_handler->TransferToGlobal(stress_error_visual, global_stress_error_visual, ns);
+      }
+   }
+
+   if (save_reaction && globalMat)
+   {
+      globalMat->Mult(*U, *reaction);
+      if (visual.unified_view)
+         topol_handler->TransferToGlobal(reaction_visual, global_reaction_visual, 1);
+   }
+
+   MultiBlockSolver::SaveVisualization();
+}
+
+void LinElastSolver::CompareSolution(BlockVector &test_U, Vector &error)
+{
+   MultiBlockSolver::CompareSolution(test_U, error);
+
+   // von Mises stress is not linear in u, so its error is integrated from both solutions.
+   double num = 0.0, den = 0.0, peak = 0.0, test_peak = 0.0;
+   for (int m = 0; m < numSub; m++)
+   {
+      GridFunction test_u(fes[m], test_U.GetBlock(m), 0);
+      StressCoefficient vm(*lambda_c[m], *mu_c[m], StressCoefficient::VON_MISES_PLANE_STRAIN);
+      StressCoefficient test_vm(*lambda_c[m], *mu_c[m], StressCoefficient::VON_MISES_PLANE_STRAIN);
+      vm.SetDisplacement(*us[m]);
+      test_vm.SetDisplacement(test_u);
+
+      for (int e = 0; e < meshes[m]->GetNE(); e++)
+      {
+         ElementTransformation *T = meshes[m]->GetElementTransformation(e);
+         const IntegrationRule &ir = IntRules.Get(T->GetGeometryType(), 2 * order + 1);
+         for (int q = 0; q < ir.GetNPoints(); q++)
+         {
+            const IntegrationPoint &ip = ir.IntPoint(q);
+            T->SetIntPoint(&ip);
+            const double r = vm.Eval(*T, ip), t = test_vm.Eval(*T, ip);
+            num += ip.weight * T->Weight() * (t - r) * (t - r);
+            den += ip.weight * T->Weight() * r * r;
+            peak = max(peak, r);
+            test_peak = max(test_peak, t);
+         }
+      }
+   }
+   printf("von Mises relative error: %.5E\n", sqrt(num / den));
+   printf("von Mises peak relative error: %.5E\n", abs(test_peak - peak) / peak);
+}
