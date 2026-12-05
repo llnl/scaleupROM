@@ -78,8 +78,6 @@ def SimpleL():
     return
 
 def LatticeCantilever(nx, ny):
-    nx = 2
-    ny = 2
     l = 4.0
     w = 1.0
 

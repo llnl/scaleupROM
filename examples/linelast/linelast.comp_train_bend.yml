@@ -1,0 +1,102 @@
+main:
+  mode: single_run
+  use_rom: true
+  solver: linelast
+
+mesh:
+  type: component-wise
+  component-wise:
+    global_config: "config/linelast.comp_train.h5"
+    components:
+      - name: "joint2D"
+        file: "meshes/joint2D.mesh"
+      - name: "rod2D_H"
+        file: "meshes/rod2D_H.mesh"
+      - name: "rod2D_V"
+        file: "meshes/rod2D_V.mesh"
+  uniform_refinement: 0
+
+domain-decomposition:
+  type: interior_penalty
+
+solver:
+  direct_solve: true
+
+discretization:
+  order: 1
+  full-discrete-galerkin: true
+
+visualization:
+  enabled: false
+  unified_paraview: true
+  file_path:
+    prefix: paraview_output
+
+parameterized_problem:
+  name: linelast_cwtrain_bend
+
+single_run:
+  linelast_cwtrain_bend:
+    force_n: 0.0
+    force_s: 0.0
+    force_m: 0.0
+
+sample_generation:
+  maximum_number_of_snapshots: 70000
+  component_sampling: true
+  type: random
+  random_sample_generator:
+    number_of_samples: 600
+  file_path:
+    prefix: "linelast_cwtrain_bend"
+  parameters:
+    - key: single_run/linelast_cwtrain_bend/force_m
+      type: double
+      minimum: -1.0
+      maximum: 1.0
+    - key: single_run/linelast_cwtrain_bend/force_s
+      type: double
+      minimum: -0.1
+      maximum: 0.1
+    - key: single_run/linelast_cwtrain_bend/force_n
+      type: double
+      minimum: -0.1
+      maximum: 0.1
+
+basis:
+  prefix: "linelast_cwtrain_bend"
+  number_of_basis: 16
+  tags:
+    - name: "joint2D"
+      number_of_basis: 16
+      snapshot_format:
+        minimum: 0
+        maximum: 3
+        format: "linelast_cwtrain_bend_sample_joint2D_snapshot%01d"
+    - name: "rod2D_H"
+      number_of_basis: 64
+      snapshot_format:
+        minimum: 0
+        maximum: 3
+        format: "linelast_cwtrain_bend_sample_rod2D_H_snapshot%01d"
+    - name: "rod2D_V"
+      number_of_basis: 64
+      snapshot_format:
+        minimum: 0
+        maximum: 3
+        format: "linelast_cwtrain_bend_sample_rod2D_V_snapshot%01d"
+  svd:
+    save_spectrum: true
+    update_right_sv: false
+  visualization:
+    enabled: false
+
+model_reduction:
+  rom_handler_type: mfem
+  subdomain_training: universal
+  linear_solver_type: direct
+  save_operator:
+    level: component
+    prefix: "linelast_cw.rom_elem"
+  compare_solution:
+    enabled: true

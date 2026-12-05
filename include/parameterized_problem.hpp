@@ -209,6 +209,18 @@ void out_disp(const Vector &x, double t, Vector &u);
 void body_force(const Vector &x, double t, Vector &u);
 }
 
+namespace linelast_cwtrain_bend
+{
+extern double force_n;
+extern double force_s;
+extern double force_m;
+// center and normal axis of the loaded face, set by LinElastCWTrainBend::SetLoadedFaceGeometry.
+extern double force_c;
+extern int load_axis;
+
+void end_load(const Vector &x, double t, Vector &f);
+}
+
 namespace linelast_octet
 {
 extern double disp_z;
@@ -491,6 +503,13 @@ class LinElastComponentWiseTrain : public LinElastProblem
 {
 public:
    LinElastComponentWiseTrain();
+};
+
+class LinElastCWTrainBend : public LinElastProblem
+{
+public:
+   LinElastCWTrainBend();
+   void SetLoadedFaceGeometry(const Array<Mesh *> &meshes);
 };
 
 class LinElastComponentWiseTrain3D : public LinElastComponentWiseTrain

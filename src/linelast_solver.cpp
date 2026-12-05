@@ -534,6 +534,12 @@ bool LinElastSolver::SetParameterizedProblem(ParameterizedProblem *problem)
    {
       SetupIC(*(problem->general_vector_ptr[0]));
    }
+
+   // The bending moment is centered on the loaded face, which depends on the mesh.
+   LinElastCWTrainBend *bend = dynamic_cast<LinElastCWTrainBend *>(problem);
+   if (bend)
+      bend->SetLoadedFaceGeometry(meshes);
+
    // LinElastSolver does not fail in SetParameterizedProblem.
    return true;
 }

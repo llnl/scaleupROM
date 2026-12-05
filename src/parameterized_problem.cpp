@@ -476,6 +476,26 @@ void body_force(const Vector &x, double t, Vector &u)
 
 }  // namespace linelast_cwtrain
 
+namespace linelast_cwtrain_bend
+{
+
+double force_n;
+double force_s;
+double force_m;
+double force_c = 0.0;
+int load_axis = 0;
+
+void end_load(const Vector &x, double t, Vector &f)
+{
+   // axial force and moment about the center of the face, plus shear.
+   const int n = load_axis, s = 1 - n;
+   f = 0.0;
+   f(n) = force_n + force_m * (x(s) - force_c);
+   f(s) = force_s;
+}
+
+}  // namespace linelast_cwtrain_bend
+
 namespace linelast_octet
 {
 
@@ -655,6 +675,10 @@ ParameterizedProblem* InitParameterizedProblem()
    else if (problem_name == "linelast_cwtrain")
    {
       problem = new LinElastComponentWiseTrain();
+   }
+   else if (problem_name == "linelast_cwtrain_bend")
+   {
+      problem = new LinElastCWTrainBend();
    }
    else if (problem_name == "linelast_cwtrain3d")
    {
@@ -1687,6 +1711,83 @@ LinElastComponentWiseTrain::LinElastComponentWiseTrain()
 
    general_vector_ptr.SetSize(1);
    general_vector_ptr[0] = &(function_factory::linelast_cwtrain::body_force); 
+}
+
+LinElastCWTrainBend::LinElastCWTrainBend()
+    : LinElastProblem()
+{
+   // All other boundaries are traction-free.
+   bdr_type.SetSize(2);
+   battr.SetSize(2);
+   vector_bdr_ptr.SetSize(2);
+
+   // Right: beam end-load {N, V, M}
+   battr[0] = 2;
+   bdr_type[0] = BoundaryType::NEUMANN;
+   vector_bdr_ptr[0] = &(function_factory::linelast_cwtrain_bend::end_load);
+
+   // Left: clamped
+   battr[1] = 4;
+   bdr_type[1] = BoundaryType::ZERO;
+   vector_bdr_ptr[1] = NULL;
+
+   // Set materials
+   general_scalar_ptr.SetSize(2);
+   general_scalar_ptr[0] = function_factory::linelast_problem::lambda;
+   general_scalar_ptr[1] = function_factory::linelast_problem::mu;
+
+   // Default values.
+   function_factory::linelast_cwtrain_bend::force_n = 0.0;
+   function_factory::linelast_cwtrain_bend::force_s = 0.0;
+   function_factory::linelast_cwtrain_bend::force_m = 0.0;
+   function_factory::linelast_problem::_lambda = 1.0;
+   function_factory::linelast_problem::_mu = 1.0;
+
+   param_map["force_n"] = 0;
+   param_map["force_s"] = 1;
+   param_map["force_m"] = 2;
+   param_map["lambda"] = 3;
+   param_map["mu"] = 4;
+
+   param_ptr.SetSize(5);
+   param_ptr[0] = &(function_factory::linelast_cwtrain_bend::force_n);
+   param_ptr[1] = &(function_factory::linelast_cwtrain_bend::force_s);
+   param_ptr[2] = &(function_factory::linelast_cwtrain_bend::force_m);
+   param_ptr[3] = &(function_factory::linelast_problem::_lambda);
+   param_ptr[4] = &(function_factory::linelast_problem::_mu);
+
+   general_vector_ptr.SetSize(1);
+   general_vector_ptr[0] = NULL;
+}
+
+void LinElastCWTrainBend::SetLoadedFaceGeometry(const Array<Mesh *> &meshes)
+{
+   // Bounding box of the loaded face (battr 2) over all subdomains.
+   Vector lo(2), hi(2);
+   lo = infinity();
+   hi = -infinity();
+   for (int m = 0; m < meshes.Size(); m++)
+      for (int be = 0; be < meshes[m]->GetNBE(); be++)
+      {
+         if (meshes[m]->GetBdrAttribute(be) != 2) continue;
+
+         Array<int> vtx;
+         meshes[m]->GetBdrElementVertices(be, vtx);
+         for (int v = 0; v < vtx.Size(); v++)
+         {
+            const double *x = meshes[m]->GetVertex(vtx[v]);
+            for (int d = 0; d < 2; d++)
+            {
+               lo(d) = min(lo(d), x[d]);
+               hi(d) = max(hi(d), x[d]);
+            }
+         }
+      }
+
+   // The face is straight, so its normal is along the axis of smaller extent.
+   const int n = ((hi(1) - lo(1)) > (hi(0) - lo(0))) ? 0 : 1;
+   function_factory::linelast_cwtrain_bend::load_axis = n;
+   function_factory::linelast_cwtrain_bend::force_c = 0.5 * (lo(1 - n) + hi(1 - n));
 }
 
 LinElastComponentWiseTrain3D::LinElastComponentWiseTrain3D()
