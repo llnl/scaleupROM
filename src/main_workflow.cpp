@@ -11,6 +11,7 @@
 #include "steady_ns_solver.hpp"
 #include "advdiff_solver.hpp"
 #include "unsteady_ns_solver.hpp"
+#include "nlelast_solver.hpp"
 #include "etc.hpp"
 #include <fstream>
 #include <iostream>
@@ -59,6 +60,7 @@ MultiBlockSolver* InitSolver()
    else if (solver_type == "linelast")   { solver = new LinElastSolver; }
    else if (solver_type == "adv-diff")   { solver = new AdvDiffSolver; }
    else if (solver_type == "unsteady-ns")   { solver = new UnsteadyNSSolver; }
+   else if (solver_type == "nlelast")   { solver = new NLElastSolver; }
    else
    {
       printf("Unknown MultiBlockSolver %s!\n", solver_type.c_str());
@@ -122,6 +124,7 @@ std::vector<BasisTag> GetGlobalBasisTagList(const TopologyHandlerMode &topol_mod
       else if (solver_type == "steady-ns")   var_list = SteadyNSSolver::GetVariableNames();
       else if (solver_type == "linelast")   var_list = LinElastSolver::GetVariableNames();
       else if (solver_type == "unsteady-ns")   var_list = UnsteadyNSSolver::GetVariableNames();
+      else if (solver_type == "nlelast")   var_list = NLElastSolver::GetVariableNames();
       else
       {
          printf("Unknown MultiBlockSolver %s!\n", solver_type.c_str());
