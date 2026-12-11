@@ -1038,6 +1038,10 @@ ParameterizedProblem* InitParameterizedProblem()
    {
       problem = new LinElastCWTrainBend();
    }
+   else if (problem_name == "linelast_cwtrain_benddisp")
+   {
+      problem = new LinElastCWTrainBendDisp();
+   }
    else if (problem_name == "linelast_cwtrain3d")
    {
       problem = new LinElastComponentWiseTrain3D();
@@ -2264,6 +2268,12 @@ void LinElastCWTrainBend::SetLoadedFaceGeometry(const Array<Mesh *> &meshes)
    const int n = ((hi(1) - lo(1)) > (hi(0) - lo(0))) ? 0 : 1;
    function_factory::linelast_cwtrain_bend::load_axis = n;
    function_factory::linelast_cwtrain_bend::force_c = 0.5 * (lo(1 - n) + hi(1 - n));
+}
+
+LinElastCWTrainBendDisp::LinElastCWTrainBendDisp()
+    : LinElastCWTrainBend()
+{
+   bdr_type[0] = BoundaryType::DIRICHLET;
 }
 
 LinElastComponentWiseTrain3D::LinElastComponentWiseTrain3D()

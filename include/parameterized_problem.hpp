@@ -575,6 +575,13 @@ public:
    void SetLoadedFaceGeometry(const Array<Mesh *> &meshes);
 };
 
+// The same end field {N, V, M}, prescribed as a displacement.
+class LinElastCWTrainBendDisp : public LinElastCWTrainBend
+{
+public:
+   LinElastCWTrainBendDisp();
+};
+
 class LinElastComponentWiseTrain3D : public LinElastComponentWiseTrain
 {
 public:
