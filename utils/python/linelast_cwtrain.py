@@ -5,6 +5,7 @@
 import numpy as np
 import h5py
 import os
+import shutil
 import matplotlib.pyplot as plt
 
 from linelast_comp_base import *
@@ -34,9 +35,8 @@ def shift_mesh_battrs(num_attr, path):
         f.close()
 
 def create_training_meshes(prefix):
-    shift_mesh_battrs(4, os.path.join(prefix, "joint2D.mesh"))
-    shift_mesh_battrs(4, os.path.join(prefix, "rod2D_H.mesh"))
-    shift_mesh_battrs(4, os.path.join(prefix, "rod2D_V.mesh"))
+    for comp in ["joint2D", "rod2D_H", "rod2D_V", "optjoint", "optbeam", "optcol"]:
+        shift_mesh_battrs(4, os.path.join(prefix, comp + ".mesh"))
 
 battr_map = np.array(
 [
@@ -110,6 +110,23 @@ def CWTrainOptROM():
             # c++ currently cannot read datasets of string.
             # change to multiple attributes, only as a temporary implementation.
             Configure2DLatticeComponent(f, comp_list, comp_configs, n_mesh, mesh_type, mesh_configs, if_data, bdr_data)
+    return
+
+def CWTrainOpt2x2():
+    # 2 x 2 bays, so that one joint is fully interior
+    wh = 0.2
+    wv = 0.2
+    lh = 6.0
+    lv = 4.0
+
+    n_mesh, mesh_type, mesh_configs, if_data, bdr_data, comp_configs = cw_generate_nu_mxn(2, 2, wh,wv,lh,lv)
+
+    # list of component names J H V
+    comp_list = ["optjoint", "optbeam", "optcol"]
+
+    filename = "linelast.comp_train2x2.h5"
+    with h5py.File(filename, 'w') as f:
+        Configure2DLatticeComponent(f, comp_list, comp_configs, n_mesh, mesh_type, mesh_configs, if_data, bdr_data)
     return
 
 def CWTrainOptFOM():
@@ -233,6 +250,33 @@ def OctetCube(n):
         f.create_dataset("boundary", bdr_data.shape, data=bdr_data)
     return
 
+def OctetStrip(beam, ncol, filename):
+    # the first ncol cells along an octet truss beam, clamped at x = 0 and loaded (attribute 3) at the cut
+    shutil.copy("config/linelast.octet_truss_" + beam + ".h5", filename)
+    with h5py.File(filename, 'r+') as f:
+        cell = f["ports/port2/comp2_configuration"][0]
+        mesh_configs = f["components/configuration"][:]
+        col = np.rint(mesh_configs[:, 0] / cell).astype(int)
+        keep = np.flatnonzero(col < ncol)
+        new_idx = -np.ones(len(col), dtype=int)
+        new_idx[keep] = np.arange(len(keep))
+
+        if_data = f["ports/interface"][:]
+        if_data = if_data[(new_idx[if_data[:, 0]] >= 0) & (new_idx[if_data[:, 1]] >= 0)]
+        if_data[:, :2] = new_idx[if_data[:, :2]]
+
+        bdr_data = f["boundary"][:]
+        bdr_data = bdr_data[new_idx[bdr_data[:, 1]] >= 0]
+        bdr_data[(col[bdr_data[:, 1]] == ncol - 1) & (bdr_data[:, 2] == 2), 0] = 3
+        bdr_data[:, 1] = new_idx[bdr_data[:, 1]]
+
+        for name, data in [("components/configuration", mesh_configs[keep]),
+                           ("components/meshes", f["components/meshes"][:][keep]),
+                           ("ports/interface", if_data), ("boundary", bdr_data)]:
+            del f[name]
+            f.create_dataset(name, data=data)
+    return
+
 def get_file_data(filename):
     with h5py.File(filename, 'r') as f:
         fom_t = f['fom_solve'][0]
@@ -294,9 +338,15 @@ if __name__ == "__main__":
             nx = int(sys.argv[2])
             ny = int(sys.argv[3])
             OptTower(nx, ny)
+        elif name == "cwtrain_opt2x2":
+            CWTrainOpt2x2()
         elif name == "octet_cube":
             n = int(sys.argv[2])
             OctetCube(n)
+        elif name == "octet_strip":
+            beam = sys.argv[2]
+            ncol = int(sys.argv[3])
+            OctetStrip(beam, ncol, sys.argv[4])
         elif name == "bscale":
             prefix = sys.argv[2]
             plot_path = sys.argv[3]
