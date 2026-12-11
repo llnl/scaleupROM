@@ -36,6 +36,13 @@ single_run:
     disp_z: 0.5
     lambda: 5.711538461538462
     mu: 3.8076923076923075
+  # the beams: a line load at midspan and self-weight
+  linelast_octet:
+    force_z: 0.005
+    density: 9.3e-4
+    g: 9.81e-4
+    lambda: 5.711538461538462
+    mu: 3.8076923076923075
 
 basis:
   prefix: "linelast_cwtrain3d"
