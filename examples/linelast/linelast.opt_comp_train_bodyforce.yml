@@ -1,0 +1,50 @@
+main:
+  mode: sample_generation
+  use_rom: false
+  solver: linelast
+
+# Wind on attribute 1 and self-weight on a single component, clamped at attribute 4.
+mesh:
+  type: submesh
+  filename: "meshes/optjoint_0.mesh"
+  uniform_refinement: 0
+
+domain-decomposition:
+  type: interior_penalty
+
+solver:
+  direct_solve: true
+
+discretization:
+  order: 1
+  full-discrete-galerkin: true
+
+visualization:
+  enabled: false
+
+parameterized_problem:
+  name: linelast_frame_wind
+
+single_run:
+  linelast_frame_wind:
+    qwind_f: 500.0
+    density: 78.5
+    g: 9.81
+
+sample_generation:
+  maximum_number_of_snapshots: 70000
+  component_sampling: true
+  type: random
+  random_sample_generator:
+    number_of_samples: 20
+  file_path:
+    prefix: "linelast_frameload"
+  parameters:
+    - key: single_run/linelast_frame_wind/qwind_f
+      type: double
+      minimum: -500.0
+      maximum: 500.0
+    - key: single_run/linelast_frame_wind/density
+      type: double
+      minimum: 0.0
+      maximum: 157.0
