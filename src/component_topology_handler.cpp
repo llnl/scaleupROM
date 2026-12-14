@@ -132,6 +132,10 @@ void ComponentTopologyHandler::SetupComponents()
 
       // component bdr_attributes should not be duplicated. (usually does not happen)
       ComponentBdrAttrCheck(components[idx]);
+
+      // meshes without a nodes section (e.g. straight from gmsh) get linear nodes.
+      if (!components[idx]->GetNodalFESpace())
+         components[idx]->SetCurvature(1, false);
    }
 
    // Check all component meshes have the same FECollection name.

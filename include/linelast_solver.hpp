@@ -56,6 +56,24 @@ protected:
    // Initial positions
    VectorCoefficient *init_x = NULL;
 
+   // Stress fields for visualization: von Mises, then the components sigma_ij (i <= j).
+   bool save_stress = false;
+   int num_von_mises = 0;
+   std::vector<std::string> stress_names;
+   Array<FiniteElementSpace *> stress_fes;      // scalar space for each subdomain
+   FiniteElementSpace *global_stress_fes = NULL;
+   Array<GridFunction *> stress_visual, stress_error_visual;   // Size(numSub * stress_names.size())
+   Array<GridFunction *> global_stress_visual, global_stress_error_visual;
+
+   // Nodal reaction forces r = A u, only available with the assembled FOM.
+   bool save_reaction = false;
+   BlockVector *reaction = NULL;
+   Array<GridFunction *> reaction_visual, global_reaction_visual;
+
+   void ProjectStress(const Array<GridFunction *> &disp, Array<GridFunction *> &stress);
+   void RegisterVisualField(const std::string &name, Array<GridFunction *> &gfs, const int k,
+                            const int stride, Array<GridFunction *> &global_gfs);
+
 public:
    LinElastSolver(TopologyHandler *input_topol_handler=NULL);
 
@@ -103,6 +121,12 @@ public:
    void SanityCheckOnCoeffs();
 
    virtual bool SetParameterizedProblem(ParameterizedProblem *problem);
+
+   void InitVisualization(const std::string& output_path = "") override;
+   void SaveVisualization() override;
+
+   // Also prints the relative error of the (plane strain) von Mises stress.
+   void CompareSolution(BlockVector &test_U, Vector &error) override;
 };
 
 #endif

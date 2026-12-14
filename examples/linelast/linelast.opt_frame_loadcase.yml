@@ -1,0 +1,83 @@
+main:
+  mode: single_run
+  use_rom: true
+  solver: linelast
+
+mesh:
+  type: component-wise
+  component-wise:
+    global_config: "config/linelast.optfom_tower_ny30_lc.h5"
+    components:
+      - name: "optjoint"
+        file: "meshes/optjoint.mesh"
+      - name: "optbeam"
+        file: "meshes/optbeam.mesh"
+      - name: "optcol"
+        file: "meshes/optcol.mesh"
+  uniform_refinement: 2
+
+domain-decomposition:
+  type: interior_penalty
+
+solver:
+  direct_solve: true
+
+discretization:
+  order: 1
+  full-discrete-galerkin: true
+
+visualization:
+  enabled: false
+  unified_paraview: false
+  file_path:
+    prefix: paraview_output
+
+parameterized_problem:
+  name: linelast_frame_loadcase
+
+# Only self-weight by default.
+single_run:
+  linelast_frame_loadcase:
+    density: 78.5
+    g: 9.81
+    trib: 1.0
+
+# Envelope of the 6 x 30 tower from linelast_cwtrain.py opt_tower 6 30.
+frame_loadcase:
+  geometry:
+    x_min: 0.0
+    x_max: 37.4
+    height: 126.2
+    length: 37.4
+    bay_width: 6.2
+    storey_height: 4.2
+    x_grid0: 0.0
+    bent_dist: 14.96
+  site:
+    z0: 0.3             # [m] roughness length, suburban terrain
+    zmin: 5.0           # [m]
+    alpha: 9.5          # power law exponent, open terrain
+    zg: 274.32          # [m] gradient height
+    snow_mu1: 0.8
+    snow_gamma: 2000.0  # [N/m3]
+  snow_steps: []
+
+basis:
+  prefix: "linelast_cwtrain_r2"
+  tags:
+    - name: "optjoint"
+      number_of_basis: 45
+    - name: "optbeam"
+      number_of_basis: 35
+    - name: "optcol"
+      number_of_basis: 35
+
+model_reduction:
+  rom_handler_type: mfem
+  subdomain_training: universal
+  linear_solver_type: direct
+  save_operator:
+    level: component
+    prefix: "linelast_cw_r2.rom_elem"
+  compare_solution:
+    enabled: true

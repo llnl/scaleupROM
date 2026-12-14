@@ -8,6 +8,7 @@
 #include "hdf5_utils.hpp"
 #include "block_smoother.hpp"
 #include "utils/mpi_utils.h"  // this is from libROM/utils.
+#include <map>
 // #include <cmath>
 // #include <algorithm>
 
@@ -517,18 +518,76 @@ void MFEMROMHandler::LiftUpFromDomainBasis(const int &i, const Vector &rom_vec, 
    basis_i->Mult(rom_vec, vec);
 }
 
+// BLAS gemm, from BLAS_LIBRARIES.
+extern "C" void dgemm_(const char *transa, const char *transb, const int *m, const int *n, const int *k,
+                       const double *alpha, const double *a, const int *lda, const double *b, const int *ldb,
+                       const double *beta, double *c, const int *ldc);
+// OpenBLAS threading control, NULL for other BLAS libraries.
+extern "C" void openblas_set_num_threads(int) __attribute__((weak));
+extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+
+
+// Small systems run single-threaded, because of the OpenBLAS threads cost
+
+static void LiftUpGemm(const int nrow, const int ncol, const int nblk, const double *A, const double *X, double *Y)
+{
+   const double one = 1.0, zero = 0.0;
+   const bool single_thread = openblas_set_num_threads && openblas_get_num_threads
+                              && (2.0 * nrow * ncol * nblk < 5.0e7);
+   const int num_threads = (single_thread) ? openblas_get_num_threads() : 0;
+
+   if (single_thread) openblas_set_num_threads(1);
+   dgemm_("N", "N", &nrow, &nblk, &ncol, &one, A, &nrow, X, &ncol, &zero, Y, &nrow);
+   if (single_thread) openblas_set_num_threads(num_threads);
+}
+
 void MFEMROMHandler::LiftUpGlobal(const BlockVector &rom_vec, BlockVector &vec)
 {
    assert(rom_vec.NumBlocks() == num_rom_blocks);
    assert(vec.NumBlocks() == num_rom_blocks);
 
-   int m, v, fom_idx;
+   std::map<DenseMatrix *, std::vector<int>> basis_blocks;
+   DenseMatrix *basis_i;
    for (int i = 0; i < num_rom_blocks; i++)
    {
-      GetDomainAndVariableIndex(i, m, v);
-      fom_idx = (separate_variable)? v + m * num_var : m;
+      GetDomainBasis(i, basis_i);
+      basis_blocks[basis_i].push_back(i);
+   }
 
-      LiftUpFromDomainBasis(i, rom_vec.GetBlock(i), vec.GetBlock(fom_idx));
+   int m, v;
+   for (auto &group : basis_blocks)
+   {
+      const DenseMatrix *basis = group.first;
+      const std::vector<int> &blocks = group.second;
+      const int nrow = basis->NumRows(), ncol = basis->NumCols(), nblk = blocks.size();
+
+      std::vector<const double *> x(nblk);
+      std::vector<double *> y(nblk);
+      bool contiguous = true;
+      for (int j = 0; j < nblk; j++)
+      {
+         GetDomainAndVariableIndex(blocks[j], m, v);
+         const Vector &x_j = rom_vec.GetBlock(blocks[j]);
+         Vector &y_j = vec.GetBlock((separate_variable)? v + m * num_var : m);
+         assert((x_j.Size() == ncol) && (y_j.Size() == nrow));
+
+         x[j] = x_j.GetData();
+         y[j] = y_j.GetData();
+         contiguous = contiguous && (x[j] == x[0] + j * ncol) && (y[j] == y[0] + j * nrow);
+      }
+
+      if (contiguous)
+      {
+         LiftUpGemm(nrow, ncol, nblk, basis->Data(), x[0], y[0]);
+         continue;
+      }
+
+      DenseMatrix X(ncol, nblk), Y(nrow, nblk);
+      for (int j = 0; j < nblk; j++)
+         std::copy(x[j], x[j] + ncol, X.GetColumn(j));
+      LiftUpGemm(nrow, ncol, nblk, basis->Data(), X.Data(), Y.Data());
+      for (int j = 0; j < nblk; j++)
+         std::copy(Y.GetColumn(j), Y.GetColumn(j) + nrow, y[j]);
    }
 }
 
@@ -625,10 +684,18 @@ void MFEMROMHandler::Solve(BlockVector* U)
    reduced_sol = new BlockVector(rom_block_offsets);
    (*reduced_sol) = 0.0;
 
+   StopWatch timer;
+   timer.Start();
    Solve(*reduced_rhs, *reduced_sol);
+   timer.Stop();
+   printf("ROM-solve-only time: %f seconds.\n", timer.RealTime());
 
    // 23. reconstruct FOM state
+   timer.Clear();
+   timer.Start();
    LiftUpGlobal(*reduced_sol, *U);
+   timer.Stop();
+   printf("ROM-liftup time: %f seconds.\n", timer.RealTime());
 }
 
 void MFEMROMHandler::NonlinearSolve(Operator &oper, BlockVector* U, Solver *prec)
