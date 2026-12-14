@@ -853,6 +853,35 @@ void gravity_load(const Vector &x, double t, Vector &f)
 
 }  // namespace linelast_octet
 
+namespace nlelast_problem
+{
+
+double _K;
+double _mu;
+
+double K(const Vector &x, double t){return _K;};
+double mu(const Vector &x, double t){return _mu;};
+
+}
+
+namespace nlelast_octet
+{
+
+double disp_z;
+
+void fixed_bc(const Vector &x, double t, Vector &u)
+{
+   u = x;
+}
+
+void disp_z_bc(const Vector &x, double t, Vector &u)
+{
+   u = x;
+   u(2) -= t * disp_z;
+}
+
+}  // namespace nlelast_octet
+
 }  // namespace function_factory
 
 const std::string PrintBoundaryType(const BoundaryType bdr_type)
@@ -1020,6 +1049,10 @@ ParameterizedProblem* InitParameterizedProblem()
    else if (problem_name == "linelast_octet_cube")
    {
       problem = new LinElastOctetCube();
+   }
+   else if (problem_name == "nlelast_octet_cube")
+   {
+      problem = new NLElastOctetCube();
    }
    else if (problem_name == "linelast_frame_wind")
    {
@@ -1885,6 +1918,48 @@ LinElastOctetCube::LinElastOctetCube()
    function_factory::linelast_octet::disp_z = 0.0;
    param_map["disp_z"] = param_ptr.Size();
    param_ptr.Append(&(function_factory::linelast_octet::disp_z));
+}
+
+NLElastOctetCube::NLElastOctetCube()
+    : ParameterizedProblem()
+{
+   // All other boundaries are traction-free.
+   bdr_type.SetSize(2);
+   battr.SetSize(2);
+   vector_bdr_ptr.SetSize(2);
+
+   // battr 1: Clamped
+   battr[0] = 1;
+   bdr_type[0] = BoundaryType::DIRICHLET;
+   vector_bdr_ptr[0] = &(function_factory::nlelast_octet::fixed_bc);
+
+   // battr 2: Prescribed vertical displacement
+   battr[1] = 2;
+   bdr_type[1] = BoundaryType::DIRICHLET;
+   vector_bdr_ptr[1] = &(function_factory::nlelast_octet::disp_z_bc);
+
+   // Set materials
+   general_scalar_ptr.SetSize(2);
+   general_scalar_ptr[0] = function_factory::nlelast_problem::K;
+   general_scalar_ptr[1] = function_factory::nlelast_problem::mu;
+
+   // Default values.
+   function_factory::nlelast_problem::_K = 10.0;
+   function_factory::nlelast_problem::_mu = 1.0;
+   function_factory::nlelast_octet::disp_z = 0.28;
+
+   param_map["K"] = 0;
+   param_map["mu"] = 1;
+   param_map["disp_z"] = 2;
+
+   param_ptr.SetSize(3);
+   param_ptr[0] = &(function_factory::nlelast_problem::_K);
+   param_ptr[1] = &(function_factory::nlelast_problem::_mu);
+   param_ptr[2] = &(function_factory::nlelast_octet::disp_z);
+
+   // Initial condition is the undeformed configuration.
+   general_vector_ptr.SetSize(1);
+   general_vector_ptr[0] = &(function_factory::nlelast_octet::fixed_bc);
 }
 
 /*

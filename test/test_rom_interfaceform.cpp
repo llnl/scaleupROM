@@ -5,6 +5,7 @@
 #include<gtest/gtest.h>
 #include "interfaceinteg.hpp"
 #include "rom_interfaceform.hpp"
+#include "nlelast_integ.hpp"
 #include "etc.hpp"
 #include "component_topology_handler.hpp"
 
@@ -281,6 +282,157 @@ TEST(ROMInterfaceForm, InterfaceGetGradient)
    DeletePointers(fes);
    DeletePointers(basis);
    DeletePointers(jac_mats);
+   delete submesh;
+}
+
+TEST(ROMInterfaceForm, InterfaceDGHyperelasticNLFIntegrator)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   const int order = UniformRandom(1, 3);
+
+   SubMeshTopologyHandler *submesh = new SubMeshTopologyHandler();
+   assert(submesh->GetNumSubdomains() > 1);
+
+   Array<Mesh *> meshes;
+   TopologyData topol_data;
+   submesh->ExportInfo(meshes, topol_data);
+   const int dim = topol_data.dim;
+   const int numSub = topol_data.numSub;
+
+   FiniteElementCollection *dg_coll(new DG_FECollection(order, dim));
+
+   Array<FiniteElementSpace *> fes(numSub);
+   for (int m = 0; m < numSub; m++)
+      fes[m] = new FiniteElementSpace(meshes[m], dg_coll, dim);
+
+   /* Fictitious bases near the identity map, so that det(grad u) > 0. */
+   VectorFunctionCoefficient identity(dim, [](const Vector &x, Vector &y) { y = x; });
+   const int num_basis = 10;
+   Array<DenseMatrix *> basis(numSub);
+   for (int m = 0; m < numSub; m++)
+   {
+      GridFunction x(fes[m]);
+      x.ProjectCoefficient(identity);
+
+      const int ndofs = fes[m]->GetTrueVSize();
+      basis[m] = new DenseMatrix(ndofs, num_basis);
+      for (int i = 0; i < ndofs; i++)
+      {
+         (*basis[m])(i, 0) = x(i);
+         for (int j = 1; j < num_basis; j++)
+            (*basis[m])(i, j) = 1.0e-3 * UniformRandom();
+      }
+   }
+
+   Array<int> block_offsets(numSub+1), rom_block_offsets(numSub+1);
+   block_offsets[0] = 0;
+   for (int m = 0; m < numSub; m++)
+      block_offsets[m+1] = fes[m]->GetTrueVSize();
+   block_offsets.PartialSum();
+
+   rom_block_offsets = num_basis;
+   rom_block_offsets[0] = 0;
+   rom_block_offsets.PartialSum();
+
+   const IntegrationRule *ir = &IntRules.Get(meshes[0]->GetFaceGeometry(0), 2 * order + 3);
+
+   NeoHookeanHypModel model(2.33, 3.14);
+   const double kappa = (order + 1) * (order + 1);
+   auto *integ1 = new InterfaceDGHyperelasticNLFIntegrator(&model, 0.0, kappa);
+   auto *integ2 = new InterfaceDGHyperelasticNLFIntegrator(&model, 0.0, kappa);
+   integ1->SetIntRule(ir);
+   integ2->SetIntRule(ir);
+
+   InterfaceForm *nform = new InterfaceForm(meshes, fes, submesh);
+   nform->AddInterfaceIntegrator(integ1);
+
+   ROMInterfaceForm *rform = new ROMInterfaceForm(meshes, fes, fes, submesh);
+   rform->AddInterfaceIntegrator(integ2);
+   /* For submesh, mesh index is the same as component index */
+   for (int m = 0; m < numSub; m++)
+      rform->SetBasisAtComponent(m, *basis[m]);
+   rform->UpdateBlockOffsets();
+
+   // we set the full elements/quadrature points,
+   // so that the resulting vector is equilvalent to FOM.
+   const int nport = submesh->GetNumPorts();
+   const int nqe = ir->GetNPoints();
+   Array<double> const& w_el = ir->GetWeights();
+   for (int p = 0; p < nport; p++)
+   {
+      Array<InterfaceInfo> *interface_infos = submesh->GetInterfaceInfos(p);
+      Array<SampleInfo> samples(0);
+      for (int itf = 0; itf < interface_infos->Size(); itf++)
+         for (int q = 0; q < nqe; q++)
+         {
+            samples.Append({.el=itf, .qp=q, .qw=w_el[q]});
+         }
+
+      rform->UpdateInterFaceIntegratorSampling(0, p, samples);
+   }
+
+   BlockVector rom_u(rom_block_offsets), u(block_offsets);
+   for (int m = 0; m < numSub; m++)
+   {
+      rom_u.GetBlock(m)(0) = 1.0;
+      for (int k = 1; k < num_basis; k++)
+         rom_u.GetBlock(m)(k) = UniformRandom();
+      basis[m]->Mult(rom_u.GetBlock(m), u.GetBlock(m));
+   }
+
+   BlockVector rom_y(rom_block_offsets), y(block_offsets), Pty(rom_block_offsets);
+
+   y = 0.0;
+   nform->InterfaceAddMult(u, y);
+   for (int m = 0; m < numSub; m++)
+      basis[m]->MultTranspose(y.GetBlock(m), Pty.GetBlock(m));
+
+   rom_y = 0.0;
+   rform->InterfaceAddMult(rom_u, rom_y);
+
+   const double scale = max(1.0, Pty.Normlinf());
+   for (int k = 0; k < rom_y.Size(); k++)
+      EXPECT_NEAR(rom_y(k), Pty(k), threshold * scale);
+
+   /* the reduced gradient is P_i^t J_ij P_j. */
+   Array2D<SparseMatrix *> mats(numSub, numSub), rom_mats(numSub, numSub);
+   for (int i = 0; i < numSub; i++)
+      for (int j = 0; j < numSub; j++)
+      {
+         mats(i, j) = new SparseMatrix(block_offsets[i+1] - block_offsets[i], block_offsets[j+1] - block_offsets[j]);
+         rom_mats(i, j) = new SparseMatrix(num_basis);
+      }
+
+   nform->InterfaceGetGradient(u, mats);
+   rform->InterfaceGetGradient(rom_u, rom_mats);
+
+   Vector basis_j, Jp, PtJp(num_basis);
+   DenseMatrix rom_jac;
+   for (int i = 0; i < numSub; i++)
+      for (int j = 0; j < numSub; j++)
+      {
+         mats(i, j)->Finalize();
+         rom_mats(i, j)->Finalize();
+         rom_mats(i, j)->ToDenseMatrix(rom_jac);
+         Jp.SetSize(mats(i, j)->Height());
+         for (int c = 0; c < num_basis; c++)
+         {
+            basis[j]->GetColumnReference(c, basis_j);
+            mats(i, j)->Mult(basis_j, Jp);
+            basis[i]->MultTranspose(Jp, PtJp);
+            const double scale_c = max(1.0, PtJp.Normlinf());
+            for (int r = 0; r < num_basis; r++)
+               EXPECT_NEAR(rom_jac(r, c), PtJp(r), threshold * scale_c);
+         }
+      }
+
+   delete nform;
+   delete rform;
+   delete dg_coll;
+   DeletePointers(fes);
+   DeletePointers(basis);
+   DeletePointers(mats);
+   DeletePointers(rom_mats);
    delete submesh;
 }
 

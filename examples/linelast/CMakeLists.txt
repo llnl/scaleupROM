@@ -17,6 +17,7 @@ file(COPY linelast.opt_frame_loadcase.yml DESTINATION ${CMAKE_BINARY_DIR}/exampl
 file(COPY linelast.octet_truss_comp_train.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.octet_truss_grav_train.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY linelast.octet_truss_fom.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
+file(COPY nlelast.octet_truss.yml DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast)
 file(COPY config/linelast.octet_truss_train0.h5 DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast/config)
 file(COPY config/linelast.octet_truss_train1.h5 DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast/config)
 file(COPY config/linelast.octet_truss_train2.h5 DESTINATION ${CMAKE_BINARY_DIR}/examples/linelast/config)

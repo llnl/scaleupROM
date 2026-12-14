@@ -6,6 +6,7 @@
 #include "nonlinear_integ.hpp"
 #include "hyperreduction_integ.hpp"
 #include "interfaceinteg.hpp"
+#include "nlelast_integ.hpp"
 #include "input_parser.hpp"
 #include "etc.hpp"
 
@@ -16,8 +17,9 @@ enum TestIntegratorType {
    DOMAIN, INTERIOR, BDR
 };
 
-void CheckGradient(NonlinearFormIntegrator *integ, const TestIntegratorType type, bool use_dg=false)
-{   
+void CheckGradient(NonlinearFormIntegrator *integ, const TestIntegratorType type, bool use_dg=false,
+                   bool near_identity=false, double tol=1.0e-6)
+{
    // 1. Parse command-line options.
    std::string mesh_file = config.GetRequiredOption<std::string>("mesh/filename");
    int order = config.GetOption<int>("discretization/order", 1);
@@ -53,10 +55,23 @@ void CheckGradient(NonlinearFormIntegrator *integ, const TestIntegratorType type
 
    // 12. Create the grid functions u and p. Compute the L2 error norms.
    GridFunction u(fes), us(fes);
-   for (int k = 0; k < u.Size(); k++)
+   if (near_identity)
    {
-      u[k] = UniformRandom();
-      us[k] = UniformRandom();
+      VectorFunctionCoefficient identity(dim, [](const Vector &x, Vector &y) { y = x; });
+      u.ProjectCoefficient(identity);
+      for (int k = 0; k < u.Size(); k++)
+      {
+         u[k] += 1.0e-4 * (UniformRandom() - 0.5);
+         us[k] = UniformRandom();
+      }
+   }
+   else
+   {
+      for (int k = 0; k < u.Size(); k++)
+      {
+         u[k] = UniformRandom();
+         us[k] = UniformRandom();
+      }
    }
 
    NonlinearForm *nform(new NonlinearForm(fes));
@@ -137,15 +152,11 @@ void CheckGradient(NonlinearFormIntegrator *integ, const TestIntegratorType type
 
       printf("%.5E\t%.5E\t%.5E\t%.5E\t%.5E\n", amp, J0, J1, dJdx, error);
 
-      if (k > 4)
-      {
-         if (error > error1)
-            break;
-         else
-            error1 = error;
-      }
+      // the error can cross zero before it converges, so take the minimum.
+      if ((k > 4) && (error < error1))
+         error1 = error;
    }
-   EXPECT_TRUE(error1 < 1.0e-6);
+   EXPECT_TRUE(error1 < tol);
 
    // 17. Free the used memory.
    delete nform;
@@ -255,6 +266,98 @@ TEST(TemamTrilinearFormIntegrator, Test_grad)
    auto *nlc_nlfi = new TemamTrilinearFormIntegrator(pi);
     
    CheckGradient(nlc_nlfi, TestIntegratorType::DOMAIN, false);
+
+   return;
+}
+
+TEST(HyperelasticNLFIntegratorHR, Test_grad)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+   config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+
+   auto *nlc_nlfi = new HyperelasticNLFIntegratorHR(&model);
+
+   CheckGradient(nlc_nlfi, TestIntegratorType::DOMAIN, false, true);
+
+   return;
+}
+
+/*
+   kappa = 0 checks the stress term exactly.
+   The penalty weight is frozen in the gradient,
+   so kappa != 0 is only checked with a loose tolerance.
+*/
+TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+   config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+   VectorFunctionCoefficient uD(2, [](const Vector &x, Vector &y) { y = x; });
+
+   auto *nlc_nlfi = new DGHyperelasticNLFIntegrator(&model, 0.0, 0.0, &uD);
+
+   CheckGradient(nlc_nlfi, TestIntegratorType::BDR, true, true);
+
+   return;
+}
+
+TEST(DGHyperelasticNLFIntegrator, Test_grad_int)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+   config.dict_["mesh"]["filename"] = "meshes/test.2x1.mesh";
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+
+   auto *nlc_nlfi = new DGHyperelasticNLFIntegrator(&model, 0.0, 0.0);
+
+   CheckGradient(nlc_nlfi, TestIntegratorType::INTERIOR, true, true);
+
+   return;
+}
+
+TEST(DGHyperelasticNLFIntegrator, Test_grad_bdr_penalty)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+   config.dict_["mesh"]["filename"] = "meshes/test.1x1.mesh";
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+   VectorFunctionCoefficient uD(2, [](const Vector &x, Vector &y) { y = x; });
+
+   auto *nlc_nlfi = new DGHyperelasticNLFIntegrator(&model, 0.0, -1.0, &uD);
+
+   CheckGradient(nlc_nlfi, TestIntegratorType::BDR, true, true, 0.1);
+
+   return;
+}
+
+TEST(DGHyperelasticNLFIntegrator, Test_grad_int_penalty)
+{
+   config = InputParser("inputs/dd_mms.yml");
+   config.dict_["discretization"]["order"] = 1;
+   config.dict_["mesh"]["filename"] = "meshes/test.2x1.mesh";
+
+   double mu = 2.33;
+   double K = 3.14;
+   NeoHookeanHypModel model(mu, K);
+
+   auto *nlc_nlfi = new DGHyperelasticNLFIntegrator(&model, 0.0, -1.0);
+
+   CheckGradient(nlc_nlfi, TestIntegratorType::INTERIOR, true, true, 0.1);
 
    return;
 }

@@ -11,6 +11,7 @@
 #include "steady_ns_solver.hpp"
 #include "unsteady_ns_solver.hpp"
 #include "linelast_solver.hpp"
+#include "nlelast_solver.hpp"
 #include "advdiff_solver.hpp"
 #include <fstream>
 #include <iostream>
@@ -99,6 +100,22 @@ LinElastSolver *SolveWithRefinement(const int num_refinement);
 void CheckConvergence();
 
 }  // namespace linelast
+
+namespace nlelast
+{
+
+static const double mu = 1.0;
+static double K = 1.0;
+static double lambda = K;
+static int dim;
+static void ExactSolutionLinear(const Vector & x, double t, Vector & u);
+static void ExactRHSLinear(const Vector & x, double t, Vector & u);
+static void ExactSolutionNeoHooke(const Vector & x, double t, Vector & u);
+static void ExactRHSNeoHooke(const Vector & x, double t, Vector & u);
+NLElastSolver *SolveWithRefinement(const int num_refinement, const bool nonlinear);
+void CheckConvergence(const bool nonlinear);
+
+}  // namespace nlelast
 
 namespace advdiff
 {

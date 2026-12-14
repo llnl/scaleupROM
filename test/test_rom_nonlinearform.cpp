@@ -6,6 +6,7 @@
 #include "hyperreduction_integ.hpp"
 #include "interfaceinteg.hpp"
 #include "rom_nonlinearform.hpp"
+#include "nlelast_integ.hpp"
 #include "etc.hpp"
 
 using namespace std;
@@ -838,6 +839,121 @@ TEST(ROMNonlinearForm_fast, DGLaxFriedrichsFluxIntegrator)
    delete mesh;
    delete dg_coll;
    delete fes;
+   delete rform;
+   return;
+}
+
+TEST(ROMNonlinearForm, HyperelasticNLFIntegrators)
+{
+   Mesh *mesh = new Mesh("meshes/test.4x4.mesh");
+   const int dim = mesh->Dimension();
+   const int order = UniformRandom(1, 3);
+
+   FiniteElementCollection *dg_coll(new DG_FECollection(order, dim));
+   FiniteElementSpace *fes(new FiniteElementSpace(mesh, dg_coll, dim));
+   const int ndofs = fes->GetTrueVSize();
+
+   // a fictitious basis near the identity map, so that det(grad u) > 0.
+   VectorFunctionCoefficient identity(dim, [](const Vector &x, Vector &y) { y = x; });
+   GridFunction x(fes);
+   x.ProjectCoefficient(identity);
+
+   const int num_basis = 10;
+   DenseMatrix basis(ndofs, num_basis);
+   for (int i = 0; i < ndofs; i++)
+   {
+      basis(i, 0) = x(i);
+      for (int j = 1; j < num_basis; j++)
+         basis(i, j) = 1.0e-3 * UniformRandom();
+   }
+
+   IntegrationRule ir = IntRules.Get(fes->GetFE(0)->GetGeomType(), 2 * order + 3);
+   IntegrationRule ir_face = IntRules.Get(mesh->GetFaceGeometry(0), 2 * order + 3);
+   NeoHookeanHypModel model(2.33, 3.14);
+   const double kappa = (order + 1) * (order + 1);
+
+   NonlinearForm *nform(new NonlinearForm(fes));
+   ROMNonlinearForm *rform(new ROMNonlinearForm(num_basis, fes));
+   for (int k = 0; k < 2; k++)
+   {
+      auto *integ0 = new HyperelasticNLFIntegratorHR(&model);
+      auto *integ1 = new DGHyperelasticNLFIntegrator(&model, 0.0, kappa);
+      auto *integ2 = new DGHyperelasticNLFIntegrator(&model, 0.0, kappa, &identity);
+      integ0->SetIntRule(&ir);
+      integ1->SetIntRule(&ir_face);
+      integ2->SetIntRule(&ir_face);
+      if (k == 0)
+      {
+         nform->AddDomainIntegrator(integ0);
+         nform->AddInteriorFaceIntegrator(integ1);
+         nform->AddBdrFaceIntegrator(integ2);
+      }
+      else
+      {
+         rform->AddDomainIntegrator(integ0);
+         rform->AddInteriorFaceIntegrator(integ1);
+         rform->AddBdrFaceIntegrator(integ2);
+      }
+   }
+   rform->SetBasis(basis);
+
+   // we set the full elements/quadrature points,
+   // so that the resulting vector is equilvalent to FOM.
+   Array<SampleInfo> samples(0);
+   for (int e = 0; e < fes->GetNE(); e++)
+      for (int q = 0; q < ir.GetNPoints(); q++)
+         samples.Append({.el = e, .qp = q, .qw = ir.GetWeights()[q]});
+   rform->UpdateDomainIntegratorSampling(0, samples);
+
+   samples.SetSize(0);
+   for (int f = 0; f < mesh->GetNumFaces(); f++)
+   {
+      if (mesh->GetInteriorFaceTransformations(f) == NULL) continue;
+      for (int q = 0; q < ir_face.GetNPoints(); q++)
+         samples.Append({.el = f, .qp = q, .qw = ir_face.GetWeights()[q]});
+   }
+   rform->UpdateInteriorFaceIntegratorSampling(0, samples);
+
+   samples.SetSize(0);
+   for (int be = 0; be < mesh->GetNBE(); be++)
+      for (int q = 0; q < ir_face.GetNPoints(); q++)
+         samples.Append({.el = be, .qp = q, .qw = ir_face.GetWeights()[q]});
+   rform->UpdateBdrFaceIntegratorSampling(0, samples);
+
+   Vector rom_u(num_basis), u(ndofs);
+   rom_u(0) = 1.0;
+   for (int k = 1; k < rom_u.Size(); k++)
+      rom_u(k) = UniformRandom();
+
+   basis.Mult(rom_u, u);
+
+   Vector rom_y(num_basis), y(ndofs), Pty(num_basis);
+   nform->Mult(u, y);
+   basis.MultTranspose(y, Pty);
+   rform->Mult(rom_u, rom_y);
+
+   const double scale = max(1.0, Pty.Normlinf());
+   for (int k = 0; k < rom_y.Size(); k++)
+      EXPECT_NEAR(rom_y(k), Pty(k), threshold * scale);
+
+   // the reduced gradient is P^t J P.
+   SparseMatrix *jac = dynamic_cast<SparseMatrix *>(&(nform->GetGradient(u)));
+   DenseMatrix *rom_jac = dynamic_cast<DenseMatrix *>(&(rform->GetGradient(rom_u)));
+   Vector basis_j, Jp(ndofs), PtJp(num_basis);
+   for (int j = 0; j < num_basis; j++)
+   {
+      basis.GetColumnReference(j, basis_j);
+      jac->Mult(basis_j, Jp);
+      basis.MultTranspose(Jp, PtJp);
+      const double scale_j = max(1.0, PtJp.Normlinf());
+      for (int i = 0; i < num_basis; i++)
+         EXPECT_NEAR((*rom_jac)(i, j), PtJp(i), threshold * scale_j);
+   }
+
+   delete mesh;
+   delete dg_coll;
+   delete fes;
+   delete nform;
    delete rform;
    return;
 }

@@ -739,6 +739,155 @@ namespace linelast
 
 } // namespace linelast
 
+namespace nlelast
+{
+   void ExactSolutionLinear(const Vector &x, double t, Vector &u)
+   {
+      u = 0.0;
+      for (size_t i = 0; i < dim; i++)
+      {
+         u(i) = pow(x(i), 3.0);
+      }
+   }
+
+   void ExactRHSLinear(const Vector &x, double t, Vector &u)
+   {
+      u = 0.0;
+      for (size_t i = 0; i < dim; i++)
+      {
+         u(i) = 6.0 * x(i) * (lambda + 2.0 * mu);
+      }
+      u *= -1.0;
+   }
+
+   void ExactSolutionNeoHooke(const Vector &x, double t, Vector &u)
+   {
+      u = 0.0;
+      assert(x.Size() == 2);
+      const double c = 0.01;
+      u(0) = c * pow(x(0), 3.0) + x(0);
+      u(1) = c * pow(x(1), 3.0) + x(1);
+   }
+
+   void ExactRHSNeoHooke(const Vector &x, double t, Vector &u)
+   {
+      u = 0.0;
+      assert(dim == 2);
+      // f = -div P(F) with F = diag(F00, F11)
+      const double c = 0.01;
+      const double F00 = 1.0 + 3.0 * c * x(0) * x(0);
+      const double F11 = 1.0 + 3.0 * c * x(1) * x(1);
+      u(0) = 6.0 * c * x(0) * (K * F11 * F11 + mu * F11 / pow(F00, 3.0));
+      u(1) = 6.0 * c * x(1) * (K * F00 * F00 + mu * F00 / pow(F11, 3.0));
+      u *= -1.0;
+   }
+
+   NLElastSolver *SolveWithRefinement(const int num_refinement, const bool nonlinear)
+   {
+      config.dict_["mesh"]["uniform_refinement"] = num_refinement;
+      DGHyperelasticModel *model = NULL;
+      if (nonlinear)
+         model = new NeoHookeanHypModel(mu, K);
+      else
+         model = new LinElastMaterialModel(mu, lambda);
+
+      NLElastSolver *test = new NLElastSolver(model);
+
+      dim = test->GetDim();
+
+      test->InitVariables();
+      test->InitVisualization();
+
+      // Newton starts from the exact solution.
+      if (nonlinear)
+      {
+         test->AddBCFunction(ExactSolutionNeoHooke);
+         test->AddRHSFunction(ExactRHSNeoHooke);
+         test->SetupIC(ExactSolutionNeoHooke);
+      }
+      else
+      {
+         test->AddBCFunction(ExactSolutionLinear);
+         test->AddRHSFunction(ExactRHSLinear);
+         test->SetupIC(ExactSolutionLinear);
+      }
+      test->SetBdrType(BoundaryType::DIRICHLET);
+
+      test->BuildOperators();
+
+      test->SetupBCOperators();
+
+      test->Assemble();
+
+      test->Solve();
+
+      return test;
+   }
+
+   void CheckConvergence(const bool nonlinear)
+   {
+      int num_refine = config.GetOption<int>("manufactured_solution/number_of_refinement", 3);
+      int base_refine = config.GetOption<int>("manufactured_solution/baseline_refinement", 0);
+
+      // Compare with exact solution
+      int dim = 2; // only check two dimensions
+      VectorFunctionCoefficient exact_sol(dim, nonlinear ? ExactSolutionNeoHooke : ExactSolutionLinear);
+
+      printf("Num. Elem.\tRelative Error\tConvergence Rate\tNorm\n");
+
+      Vector conv_rate(num_refine);
+      conv_rate = 0.0;
+      double error1 = 0.0;
+      for (int r = base_refine; r < num_refine; r++)
+      {
+         NLElastSolver *test = SolveWithRefinement(r, nonlinear);
+
+         int order = test->GetDiscretizationOrder();
+         int order_quad = max(2, 2 * order + 1);
+         const IntegrationRule *irs[Geometry::NumGeom];
+         for (int i = 0; i < Geometry::NumGeom; ++i)
+         {
+            irs[i] = &(IntRules.Get(i, order_quad));
+         }
+
+         int numEl = 0;
+         double norm = 0.0;
+         for (int k = 0; k < test->GetNumSubdomains(); k++)
+         {
+            Mesh *mk = test->GetMesh(k);
+            norm += pow(ComputeLpNorm(2.0, exact_sol, *mk, irs), 2);
+            numEl += mk->GetNE();
+         }
+         norm = sqrt(norm);
+
+         double error = 0.0;
+         for (int k = 0; k < test->GetNumSubdomains(); k++)
+         {
+            GridFunction *uk = test->GetGridFunction(k);
+            error += pow(uk->ComputeLpError(2, exact_sol), 2);
+         }
+         error = sqrt(error);
+         error /= norm;
+
+         if (r > base_refine)
+         {
+            conv_rate(r) = error1 / error;
+         }
+
+         printf("%d\t%.15E\t%.15E\t%.15E\n", numEl, error, conv_rate(r), norm);
+
+         // reported convergence rate
+         if (r > base_refine)
+            EXPECT_TRUE(conv_rate(r) > pow(2.0, order + 1) - 0.8);
+
+         error1 = error;
+      }
+
+      return;
+   }
+
+} // namespace nlelast
+
 namespace advdiff
 {
 
